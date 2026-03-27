@@ -1,41 +1,45 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { getDb } from "@/lib/firebase";
-import { collection, query, orderBy } from "firebase/firestore";
-import { Tenant } from "@/lib/firestoreHelpers";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 
-function mapDocToTenant(snap: any): Tenant {
-  const data = snap.data() || {};
-  return {
-    id: snap.id,
-    ownerId: data.ownerId || data.owner_id,
-    name: data.name || "",
-    email: data.email || "",
-    phone: data.phone,
-    slug: data.slug || "",
-    status: data.status || "pending",
-    createdAt: data.createdAt || data.created_at || "",
-    approvedAt: data.approvedAt || data.approved_at,
-    subscription: data.subscription || "free",
-    settings: data.settings,
-  };
+export interface Tenant {
+  id: string;
+  ownerId?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  slug?: string;
+  status: string;
+  createdAt: string;
+  approvedAt?: string;
+  subscription?: string;
+  settings?: any;
 }
 
 export function useCompanies() {
   const [searchQuery, setSearchQuery] = useState("");
-  const db = getDb();
 
-  const companiesQuery = useMemo(
-    () => query(collection(db, "tenants"), orderBy("createdAt", "desc")),
-    [db]
-  );
-
-  const { data: companies = [], isLoading: loading } = useFirestoreQuery<Tenant>({
+  const { data: companies = [], isLoading: loading } = useQuery({
     queryKey: ["companies"],
-    collectionRef: companiesQuery,
-    mapDoc: mapDocToTenant,
+    queryFn: async () => {
+      const { data } = await getSupabase()
+        .from("tenants")
+        .select("id,owner_uid,name,email,phone,store_id,status,created_at,subscription")
+        .order("created_at", { ascending: false });
+      return (data || []).map((r: any): Tenant => ({
+        id: r.id,
+        ownerId: r.owner_uid,
+        name: r.name || "",
+        email: r.email || "",
+        phone: r.phone,
+        slug: r.store_id || "",
+        status: r.status || "pending",
+        createdAt: r.created_at || "",
+        subscription: r.subscription || "free",
+      }));
+    },
   });
 
   const filteredCompanies = useMemo(() => {

@@ -1,21 +1,8 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  doc,
-  query,
-  orderBy,
-  limit as firestoreLimit,
-  getDocs,
-  addDoc,
-  updateDoc,
-  serverTimestamp,
-  writeBatch,
-} from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 import { createProjectFromLead } from "@/lib/services/projectService";
 import { calculateLeadScore, deriveTemperature, LeadScoringInput } from "@/lib/services/leadScoringService";
 import { hasAnyRole } from "@/lib/permissions";
@@ -71,13 +58,13 @@ export interface LeadStats {
 // --- Stage Transition Map ---
 
 export const VALID_TRANSITIONS: Record<string, string[]> = {
-  new:            ["contacted", "lost"],
-  contacted:      ["qualified", "lost"],
-  qualified:      ["proposal_sent", "lost"],
-  proposal_sent:  ["negotiation", "lost"],
-  negotiation:    ["won", "lost"],
-  won:            [],
-  lost:           ["new"],
+  new:           ["contacted", "lost"],
+  contacted:     ["qualified", "lost"],
+  qualified:     ["proposal_sent", "lost"],
+  proposal_sent: ["negotiation", "lost"],
+  negotiation:   ["won", "lost"],
+  won:           [],
+  lost:          ["new"],
 };
 
 export function isValidTransition(from: string, to: string): boolean {
@@ -106,40 +93,42 @@ function computeTemperature(score: number): "hot" | "warm" | "cold" {
   return "cold";
 }
 
-// --- Helper: map Firestore doc to Lead ---
+// --- Helper: map Supabase row to Lead ---
 
-function mapDocToLead(id: string, data: any, activityLogs: any[] = []): Lead {
-  const score = data.score ?? 0;
+function mapRowToLead(row: any): Lead {
+  const score = row.score ?? 0;
   return {
-    id,
-    tenantId: data.tenantId ?? "",
-    name: data.name ?? "",
-    email: data.email ?? "",
-    phone: data.phone ?? "",
-    city: data.city ?? undefined,
-    stage: data.stage ?? "new",
-    status: data.status ?? "active",
-    source: data.source ?? "website",
+    id: row.id,
+    tenantId: "",  // not needed in single-company setup
+    name: row.name ?? "",
+    email: row.email ?? "",
+    phone: row.phone ?? "",
+    city: row.city ?? undefined,
+    stage: row.stage ?? "new",
+    status: "active",
+    source: row.source ?? "website",
     score,
-    temperature: data.temperature || computeTemperature(score),
-    estimatedValue: data.estimatedValue ?? 0,
-    customerId: data.customerId ?? null,
-    assignedTo: data.assignedTo ?? undefined,
-    estimateId: data.estimateId ?? undefined,
-    projectId: data.projectId ?? undefined,
-    nextFollowUp: data.nextFollowUp ?? undefined,
-    followUpCount: data.followUpCount ?? 0,
-    lastContactedAt: data.lastContactedAt ?? undefined,
-    lostReason: data.lostReason ?? undefined,
-    notes: data.notes ?? undefined,
-    createdAt: data.createdAt ?? null,
-    updatedAt: data.updatedAt ?? undefined,
-    timeline: activityLogs.map((e: any) => ({
-      action: e.action ?? "",
-      summary: e.summary ?? "",
-      timestamp: e.createdAt ?? null,
-      actorId: e.actorId ?? undefined,
-    })),
+    temperature: row.temperature || computeTemperature(score),
+    estimatedValue: Number(row.total_amount) || 0,
+    customerId: row.customer_id ?? null,
+    assignedTo: row.assigned_to ?? undefined,
+    estimateId: row.estimate_id ?? undefined,
+    projectId: undefined,
+    nextFollowUp: undefined,
+    followUpCount: row.follow_up_count ?? 0,
+    lastContactedAt: undefined,
+    lostReason: undefined,
+    notes: row.notes ?? undefined,
+    createdAt: row.created_at ?? null,
+    updatedAt: row.updated_at ?? undefined,
+    timeline: Array.isArray(row.timeline)
+      ? row.timeline.map((e: any) => ({
+          action: e.action ?? "",
+          summary: e.summary ?? "",
+          timestamp: e.timestamp ?? null,
+          actorId: e.actorId ?? undefined,
+        }))
+      : [],
   };
 }
 
@@ -181,33 +170,27 @@ const EMPTY_STATS: LeadStats = {
   conversionRate: 0,
 };
 
-export function useLeads(tenantId: string | null) {
+export function useLeads(tenantId?: string | null) {
   const queryClient = useQueryClient();
-  const qk = ["leads", tenantId] as const;
-  const db = getDb();
+  const qk = ["leads"] as const;
 
-  const leadsQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/leads`),
-      orderBy("createdAt", "desc"),
-      firestoreLimit(100)
-    );
-  }, [db, tenantId]);
-
-  const { data: leads = [], isLoading: loading } = useFirestoreQuery<Lead>({
+  const { data: leads = [], isLoading: loading } = useQuery<Lead[]>({
     queryKey: qk,
-    collectionRef: leadsQuery!,
-    mapDoc: (snap) => {
-      const data = snap.data() || {};
-      return mapDocToLead(snap.id, data);
+    queryFn: async () => {
+      const supabase = getSupabase();
+      const { data, error } = await supabase
+        .from("leads")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (error) throw new Error(error.message);
+      return (data ?? []).map(mapRowToLead);
     },
-    enabled: !!tenantId && !!leadsQuery,
   });
 
   const invalidate = useCallback(
     () => queryClient.invalidateQueries({ queryKey: qk }),
-    [queryClient, qk]
+    [queryClient]
   );
 
   // Derive stats from leads via useMemo
@@ -219,7 +202,7 @@ export function useLeads(tenantId: string | null) {
   // --- Score Recalculation Helper ---
 
   const recalculateScore = useCallback(async (lead: Lead) => {
-    if (!tenantId) return;
+    const supabase = getSupabase();
     const input: LeadScoringInput = {
       totalAmount: lead.estimatedValue,
       stage: lead.stage,
@@ -230,13 +213,12 @@ export function useLeads(tenantId: string | null) {
       lastContactedAt: lead.lastContactedAt,
     };
     const { score } = calculateLeadScore(input);
-    const db = getDb();
-    await updateDoc(doc(db, `tenants/${tenantId}/leads`, lead.id), {
-      score,
-      updatedAt: serverTimestamp(),
-    });
+    await supabase
+      .from("leads")
+      .update({ score, updated_at: new Date().toISOString() })
+      .eq("id", lead.id);
     invalidate();
-  }, [tenantId, invalidate]);
+  }, [invalidate]);
 
   const updateLead = useCallback(
     async (
@@ -245,26 +227,27 @@ export function useLeads(tenantId: string | null) {
       currentUserId?: string | null,
       userRoles?: string[]
     ) => {
-      if (!tenantId) return false;
       try {
-        // Assignment enforcement when caller passes user context
         if (currentUserId !== undefined && userRoles) {
           const lead = leads.find((l) => l.id === leadId);
           if (lead && !canModifyLead(lead, currentUserId, userRoles)) return false;
         }
-
-        // Fields that should never be written (read-only / computed)
         const readOnlyFields = new Set(["id", "timeline", "tenantId"]);
-
-        const dbUpdates: Record<string, any> = { updatedAt: serverTimestamp() };
-
+        const dbUpdates: Record<string, any> = { updated_at: new Date().toISOString() };
         for (const [key, value] of Object.entries(updates)) {
           if (readOnlyFields.has(key)) continue;
-          dbUpdates[key] = value;
+          switch (key) {
+            case "estimatedValue":  dbUpdates.total_amount = value;     break;
+            case "assignedTo":      dbUpdates.assigned_to = value;      break;
+            case "customerId":      dbUpdates.customer_id = value;      break;
+            case "estimateId":      dbUpdates.estimate_id = value;      break;
+            case "followUpCount":   dbUpdates.follow_up_count = value;  break;
+            default:                dbUpdates[key] = value;             break;
+          }
         }
-
-        const db = getDb();
-        await updateDoc(doc(db, `tenants/${tenantId}/leads`, leadId), dbUpdates);
+        const supabase = getSupabase();
+        const { error } = await supabase.from("leads").update(dbUpdates).eq("id", leadId);
+        if (error) throw new Error(error.message);
         invalidate();
         return true;
       } catch (error) {
@@ -272,7 +255,7 @@ export function useLeads(tenantId: string | null) {
         return false;
       }
     },
-    [tenantId, leads, invalidate]
+    [leads, invalidate]
   );
 
   const addActivityLog = useCallback(
@@ -282,22 +265,29 @@ export function useLeads(tenantId: string | null) {
       summary: string,
       actorId?: string
     ) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
-
-        await addDoc(collection(db, `tenants/${tenantId}/leads/${leadId}/activityLog`), {
+        const supabase = getSupabase();
+        const { data: existing, error: fetchError } = await supabase
+          .from("leads")
+          .select("timeline")
+          .eq("id", leadId)
+          .single();
+        if (fetchError) throw new Error(fetchError.message);
+        const currentTimeline: any[] = Array.isArray(existing?.timeline) ? existing.timeline : [];
+        const newEntry = {
           action,
           summary,
-          actorId: actorId || null,
-          createdAt: serverTimestamp(),
-        });
-
-        // Also bump updatedAt on the lead
-        await updateDoc(doc(db, `tenants/${tenantId}/leads`, leadId), {
-          updatedAt: serverTimestamp(),
-        });
-
+          timestamp: new Date().toISOString(),
+          actorId: actorId ?? null,
+        };
+        const { error } = await supabase
+          .from("leads")
+          .update({
+            timeline: [...currentTimeline, newEntry],
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", leadId);
+        if (error) throw new Error(error.message);
         invalidate();
         return true;
       } catch (error) {
@@ -305,34 +295,21 @@ export function useLeads(tenantId: string | null) {
         return false;
       }
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
   const assignLead = useCallback(
     async (leadId: string, userId: string) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
-
-        await updateDoc(doc(db, `tenants/${tenantId}/leads`, leadId), {
-          assignedTo: userId,
-          updatedAt: serverTimestamp(),
-        });
-
-        // Insert activity log
-        await addDoc(collection(db, `tenants/${tenantId}/leads/${leadId}/activityLog`), {
-          action: "assigned",
-          summary: `Lead assigned to user ${userId}`,
-          actorId: null,
-          createdAt: serverTimestamp(),
-        });
-
-        // Recalculate score after assignment
+        const supabase = getSupabase();
+        const { error } = await supabase
+          .from("leads")
+          .update({ assigned_to: userId, updated_at: new Date().toISOString() })
+          .eq("id", leadId);
+        if (error) throw new Error(error.message);
+        await addActivityLog(leadId, "assigned", `Lead assigned to user ${userId}`, undefined);
         const lead = leads.find((l) => l.id === leadId);
-        if (lead) {
-          await recalculateScore(lead);
-        }
-
+        if (lead) await recalculateScore({ ...lead, assignedTo: userId });
         invalidate();
         return true;
       } catch (error) {
@@ -340,7 +317,7 @@ export function useLeads(tenantId: string | null) {
         return false;
       }
     },
-    [tenantId, leads, recalculateScore, invalidate]
+    [leads, addActivityLog, recalculateScore, invalidate]
   );
 
   const changeStage = useCallback(
@@ -354,59 +331,46 @@ export function useLeads(tenantId: string | null) {
     ) => {
       const lead = leads.find((l) => l.id === leadId);
       if (!lead) return false;
-
-      // Stage transition validation
       if (!isValidTransition(lead.stage, newStage)) return false;
-
-      // Assignment enforcement (only when caller passes user context)
       if (currentUserId !== undefined && userRoles) {
         if (!canModifyLead(lead, currentUserId, userRoles)) return false;
-        // Conversion to "won" is restricted to owner / project_manager
-        if (newStage === "won" && !hasAnyRole(userRoles, ["owner", "project_manager"])) {
-          return false;
-        }
+        if (newStage === "won" && !hasAnyRole(userRoles, ["owner", "project_manager"])) return false;
       }
-
       try {
-        const db = getDb();
-
-        const updates: Record<string, any> = {
-          stage: newStage,
-          updatedAt: serverTimestamp(),
-        };
-
-        if (newStage === "contacted" || newStage === "qualified") {
-          updates.lastContactedAt = serverTimestamp();
-        }
-
-        if (newStage === "lost" && note) {
-          updates.lostReason = note;
-        }
-
-        // Atomic: lead update + activity log
-        const batch = writeBatch(db);
-        batch.update(doc(db, `tenants/${tenantId}/leads`, leadId), updates);
-        const logRef = doc(collection(db, `tenants/${tenantId}/leads/${leadId}/activityLog`));
-        batch.set(logRef, {
+        const supabase = getSupabase();
+        const { data: existing, error: fetchError } = await supabase
+          .from("leads")
+          .select("timeline")
+          .eq("id", leadId)
+          .single();
+        if (fetchError) throw new Error(fetchError.message);
+        const currentTimeline: any[] = Array.isArray(existing?.timeline) ? existing.timeline : [];
+        const logEntry = {
           action: "status_changed",
           summary: `Stage changed to ${newStage}${note ? `: ${note}` : ""}`,
-          actorId: currentUserId || null,
-          createdAt: serverTimestamp(),
-        });
-        await batch.commit();
-
-        // Double-conversion guard: skip createProjectFromLead if projectId exists
-        if (newStage === "won" && tenantId && !lead.projectId) {
+          timestamp: new Date().toISOString(),
+          actorId: currentUserId ?? null,
+        };
+        const dbUpdates: Record<string, any> = {
+          stage: newStage,
+          updated_at: new Date().toISOString(),
+          timeline: [...currentTimeline, logEntry],
+        };
+        if (newStage === "contacted" || newStage === "qualified") {
+          dbUpdates.last_contacted_at = new Date().toISOString();
+        }
+        if (newStage === "lost" && note) dbUpdates.lost_reason = note;
+        const { error } = await supabase.from("leads").update(dbUpdates).eq("id", leadId);
+        if (error) throw new Error(error.message);
+        if (newStage === "won" && !lead.projectId) {
           try {
-            await createProjectFromLead(lead, tenantId);
-
-            // Fire-and-forget: notify owner and client of the conversion
+            await createProjectFromLead(lead, tenantId ?? "");
             fetch("/api/send-email", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 type: "lead_won",
-                tenantId,
+                tenantId: tenantId ?? null,
                 tenantEmail: tenantMeta?.email ?? null,
                 tenantBusinessName: tenantMeta?.businessName ?? null,
                 leadName: lead.name,
@@ -419,10 +383,7 @@ export function useLeads(tenantId: string | null) {
             console.error("Error creating project from lead:", err);
           }
         }
-
-        // Recalculate score with new stage
         await recalculateScore({ ...lead, stage: newStage as Lead["stage"] });
-
         invalidate();
         return true;
       } catch (error) {
@@ -435,9 +396,7 @@ export function useLeads(tenantId: string | null) {
 
   const createLead = useCallback(
     async (data: Omit<Lead, "id" | "createdAt" | "updatedAt" | "temperature" | "timeline">) => {
-      if (!tenantId) return null;
       try {
-        // Compute initial score (temperature is computed client-side from score)
         const input: LeadScoringInput = {
           totalAmount: data.estimatedValue,
           stage: data.stage,
@@ -448,42 +407,51 @@ export function useLeads(tenantId: string | null) {
           lastContactedAt: null,
         };
         const { score } = calculateLeadScore(input);
-
-        const db = getDb();
-
-        const docRef = await addDoc(collection(db, `tenants/${tenantId}/leads`), {
-          tenantId,
-          name: data.name,
-          email: data.email,
-          phone: data.phone,
-          city: data.city || null,
-          stage: data.stage,
-          source: data.source,
-          score,
-          estimatedValue: data.estimatedValue,
-          estimateId: data.estimateId || null,
-          assignedTo: data.assignedTo || null,
-          nextFollowUp: data.nextFollowUp || null,
-          followUpCount: data.followUpCount,
-          lastContactedAt: data.lastContactedAt || null,
-          projectId: data.projectId || null,
-          lostReason: data.lostReason || null,
-          notes: data.notes || null,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
+        const supabase = getSupabase();
+        const now = new Date().toISOString();
+        const { data: inserted, error } = await supabase
+          .from("leads")
+          .insert({
+            name: data.name,
+            email: data.email,
+            phone: data.phone,
+            city: data.city || null,
+            stage: data.stage,
+            source: data.source,
+            score,
+            total_amount: data.estimatedValue,
+            estimate_id: data.estimateId || null,
+            assigned_to: data.assignedTo || null,
+            follow_up_count: data.followUpCount,
+            notes: data.notes || null,
+            timeline: [],
+            created_at: now,
+            updated_at: now,
+          })
+          .select("id")
+          .single();
+        if (error) throw new Error(error.message);
         invalidate();
-        return docRef.id;
+        return inserted?.id ?? null;
       } catch (error) {
         console.error("Error creating lead:", error);
         return null;
       }
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
-  return { leads, stats, loading, updateLead, addActivityLog, assignLead, changeStage, createLead, recalculateScore };
+  return {
+    leads,
+    stats,
+    loading,
+    updateLead,
+    addActivityLog,
+    assignLead,
+    changeStage,
+    createLead,
+    recalculateScore,
+  };
 }
 
 // --- Standalone: bulk-classify all leads by budget thresholds ---
@@ -493,11 +461,12 @@ export async function classifyLeadsByBudget(
   leads: Lead[],
   thresholds: { hotAmount: number; warmAmount: number }
 ): Promise<void> {
-  const db = getDb();
-  const batch = writeBatch(db);
-  for (const lead of leads) {
-    const temperature = deriveTemperature(lead.estimatedValue, thresholds);
-    batch.update(doc(db, `tenants/${tenantId}/leads`, lead.id), { temperature });
-  }
-  await batch.commit();
+  const supabase = getSupabase();
+  await Promise.all(
+    leads.map((lead) => {
+      const temperature = deriveTemperature(lead.estimatedValue, thresholds);
+      return supabase.from("leads").update({ temperature }).eq("id", lead.id);
+    })
+  );
 }
+

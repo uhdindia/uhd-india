@@ -7,7 +7,6 @@ import {
   recordSignature,
   updateContract,
 } from "@/lib/services/contractService";
-import { serverTimestamp } from "firebase/firestore";
 import type { Contract, PaymentMilestone } from "@/types/contracts";
 import { CheckCircle, AlertTriangle, Clock, Loader2 } from "lucide-react";
 
@@ -254,7 +253,7 @@ export default function SignPage() {
 
       // Mark as viewed
       if (!c.viewedAt) {
-        updateContract(tid, c.id, { viewedAt: serverTimestamp(), status: "viewed" }).catch(() => {});
+        updateContract(tid, c.id, { viewedAt: new Date().toISOString(), status: "viewed" } as any).catch(() => {});
       }
 
       setState("signing");

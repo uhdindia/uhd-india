@@ -1,140 +1,156 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  doc,
-  query,
-  orderBy,
-  addDoc,
-  updateDoc,
-  deleteDoc,
-  serverTimestamp,
-} from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 export interface Vendor {
   id: string;
-  tenantId: string;
   name: string;
-  category: "Materials" | "Labour" | "Equipment" | "Other";
+  category: string;
   phone: string;
   email: string;
+  status: string;
+  notes?: string;
   gstNumber?: string;
   address?: string;
-  creditDays: number;
-  totalBilled: number;
-  totalPaid: number;
-  createdAt: any;
-  updatedAt?: any;
+  creditDays?: number;
+  totalBilled?: number;
+  totalPaid?: number;
+  createdAt?: string;
 }
 
-export type VendorInput = Omit<Vendor, "id" | "tenantId" | "totalBilled" | "totalPaid" | "createdAt" | "updatedAt">;
+export type VendorInput = Omit<Vendor, "id" | "createdAt" | "totalBilled" | "totalPaid">;
 
-function mapDocToVendor(id: string, data: any): Vendor {
+// ---------------------------------------------------------------------------
+// Row mapper
+// ---------------------------------------------------------------------------
+
+function mapRow(row: Record<string, any>): Vendor {
   return {
-    id,
-    tenantId: data.tenantId ?? "",
-    name: data.name ?? "",
-    category: data.category ?? "Other",
-    phone: data.phone ?? "",
-    email: data.email ?? "",
-    gstNumber: data.gstNumber ?? undefined,
-    address: data.address ?? undefined,
-    creditDays: Number(data.creditDays) || 30,
-    totalBilled: Number(data.totalBilled) || 0,
-    totalPaid: Number(data.totalPaid) || 0,
-    createdAt: data.createdAt ?? null,
-    updatedAt: data.updatedAt ?? undefined,
+    id: row.id ?? "",
+    name: row.name ?? "",
+    category: row.category ?? "",
+    phone: row.phone ?? "",
+    email: row.email ?? "",
+    status: row.status ?? "active",
+    notes: row.notes ?? undefined,
+    gstNumber: row.gst_number ?? undefined,
+    address: row.address ?? undefined,
+    creditDays: row.credit_days ?? undefined,
+    createdAt: row.created_at ?? undefined,
   };
 }
 
-export function useVendors(tenantId: string | null) {
+function toRow(data: Partial<VendorInput>): Record<string, any> {
+  const row: Record<string, any> = {};
+  if (data.name !== undefined) row.name = data.name;
+  if (data.category !== undefined) row.category = data.category;
+  if (data.phone !== undefined) row.phone = data.phone;
+  if (data.email !== undefined) row.email = data.email;
+  if (data.status !== undefined) row.status = data.status;
+  if (data.notes !== undefined) row.notes = data.notes;
+  if (data.gstNumber !== undefined) row.gst_number = data.gstNumber;
+  if (data.address !== undefined) row.address = data.address;
+  if (data.creditDays !== undefined) row.credit_days = data.creditDays;
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
+/**
+ * useVendors
+ * @param tenantId — kept for backward compatibility; ignored in single-company setup.
+ */
+export function useVendors(tenantId?: string | null) {
   const queryClient = useQueryClient();
-  const qk = ["vendors", tenantId] as const;
-  const db = getDb();
+  const supabase = getSupabase();
+  const QK = ["vendors"] as const;
 
-  const vendorsQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/vendors`),
-      orderBy("createdAt", "desc")
-    );
-  }, [db, tenantId]);
+  // ---- Read ----------------------------------------------------------------
 
-  const { data: vendors = [], isLoading: loading } = useFirestoreQuery<Vendor>({
-    queryKey: qk,
-    collectionRef: vendorsQuery!,
-    mapDoc: (snap) => mapDocToVendor(snap.id, snap.data() || {}),
-    enabled: !!tenantId && !!vendorsQuery,
+  const { data: vendors = [], isLoading: loading } = useQuery<Vendor[]>({
+    queryKey: QK,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("vendors")
+        .select("*")
+        .order("name", { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (data ?? []).map(mapRow);
+    },
   });
 
   const invalidate = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: qk }),
-    [queryClient, qk]
+    () => queryClient.invalidateQueries({ queryKey: QK }),
+    [queryClient]
   );
+
+  // ---- Write ---------------------------------------------------------------
 
   const addVendor = useCallback(
     async (data: VendorInput): Promise<string | null> => {
-      if (!tenantId) return null;
       try {
-        const ref = await addDoc(collection(db, `tenants/${tenantId}/vendors`), {
-          tenantId,
-          name: data.name,
-          category: data.category,
-          phone: data.phone,
-          email: data.email,
-          gstNumber: data.gstNumber || null,
-          address: data.address || null,
-          creditDays: data.creditDays,
-          totalBilled: 0,
-          totalPaid: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        const { data: row, error } = await supabase
+          .from("vendors")
+          .insert(toRow(data))
+          .select("id")
+          .single();
+
+        if (error) throw new Error(error.message);
         invalidate();
-        return ref.id;
+        return row?.id ?? null;
       } catch (err) {
-        console.error("Error adding vendor:", err);
+        console.error("[useVendors] addVendor error:", err);
         return null;
       }
     },
-    [tenantId, db, invalidate]
+    [supabase, invalidate]
   );
 
   const updateVendor = useCallback(
-    async (vendorId: string, updates: Partial<VendorInput>): Promise<boolean> => {
-      if (!tenantId) return false;
+    async (id: string, updates: Partial<VendorInput>): Promise<boolean> => {
       try {
-        await updateDoc(doc(db, `tenants/${tenantId}/vendors`, vendorId), {
-          ...updates,
-          updatedAt: serverTimestamp(),
-        });
+        const { error } = await supabase
+          .from("vendors")
+          .update(toRow(updates))
+          .eq("id", id);
+
+        if (error) throw new Error(error.message);
         invalidate();
         return true;
       } catch (err) {
-        console.error("Error updating vendor:", err);
+        console.error("[useVendors] updateVendor error:", err);
         return false;
       }
     },
-    [tenantId, db, invalidate]
+    [supabase, invalidate]
   );
 
   const deleteVendor = useCallback(
-    async (vendorId: string): Promise<boolean> => {
-      if (!tenantId) return false;
+    async (id: string): Promise<boolean> => {
       try {
-        await deleteDoc(doc(db, `tenants/${tenantId}/vendors`, vendorId));
+        const { error } = await supabase
+          .from("vendors")
+          .delete()
+          .eq("id", id);
+
+        if (error) throw new Error(error.message);
         invalidate();
         return true;
       } catch (err) {
-        console.error("Error deleting vendor:", err);
+        console.error("[useVendors] deleteVendor error:", err);
         return false;
       }
     },
-    [tenantId, db, invalidate]
+    [supabase, invalidate]
   );
 
   return { vendors, loading, addVendor, updateVendor, deleteVendor };

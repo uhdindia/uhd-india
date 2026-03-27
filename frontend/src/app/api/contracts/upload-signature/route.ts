@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminStorage } from "@/lib/firebaseAdmin";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 export async function POST(req: NextRequest) {
   try {
@@ -9,22 +9,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
-    // Strip base64 header (e.g. "data:image/png;base64,")
     const base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, "");
     const buffer = Buffer.from(base64Data, "base64");
 
-    const storage = getAdminStorage();
-    const bucket = storage.bucket();
-    const filePath = `contracts/${tenantId}/${contractId}/${filename}`;
-    const file = bucket.file(filePath);
+    const supabase = getSupabaseAdmin();
+    const filePath = `${tenantId}/${contractId}/${filename}`;
 
-    await file.save(buffer, {
-      metadata: { contentType: "image/png" },
-      resumable: false,
-    });
+    const { error: uploadError } = await supabase.storage
+      .from("contracts")
+      .upload(filePath, buffer, { contentType: "image/png", upsert: true });
 
-    await file.makePublic();
-    const publicUrl = `https://storage.googleapis.com/${bucket.name}/${filePath}`;
+    if (uploadError) throw uploadError;
+
+    const { data: { publicUrl } } = supabase.storage.from("contracts").getPublicUrl(filePath);
 
     return NextResponse.json({ url: publicUrl });
   } catch (err) {

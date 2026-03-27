@@ -1,68 +1,57 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
-import { getDb } from "@/lib/firebase";
-import { collection, query, where, orderBy } from "firebase/firestore";
-import { Tenant, approveTenant, rejectTenant } from "@/lib/firestoreHelpers";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
-import { useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
+import type { Tenant } from "./useCompanies";
 
 export interface PendingApproval extends Tenant {}
 
-function mapDocToApproval(snap: any): PendingApproval {
-  const data = snap.data() || {};
-  return {
-    id: snap.id,
-    ownerId: data.ownerId || data.owner_id,
-    name: data.name || "",
-    email: data.email || "",
-    phone: data.phone,
-    slug: data.slug || "",
-    status: data.status || "pending",
-    createdAt: data.createdAt || data.created_at || "",
-    approvedAt: data.approvedAt || data.approved_at,
-    subscription: data.subscription || "free",
-    settings: data.settings,
-  };
-}
-
 export function usePendingApprovals() {
   const queryClient = useQueryClient();
-  const db = getDb();
 
-  const pendingQuery = useMemo(
-    () =>
-      query(
-        collection(db, "tenants"),
-        where("status", "==", "pending"),
-        orderBy("createdAt", "desc")
-      ),
-    [db]
-  );
-
-  const { data: approvals = [], isLoading: loading } = useFirestoreQuery<PendingApproval>({
+  const { data: approvals = [], isLoading: loading } = useQuery({
     queryKey: ["pending-approvals"],
-    collectionRef: pendingQuery,
-    mapDoc: mapDocToApproval,
+    queryFn: async () => {
+      const { data } = await getSupabase()
+        .from("tenants")
+        .select("id,owner_uid,name,email,phone,store_id,status,created_at,subscription")
+        .eq("status", "pending")
+        .order("created_at", { ascending: false });
+      return (data || []).map((r: any): PendingApproval => ({
+        id: r.id,
+        ownerId: r.owner_uid,
+        name: r.name || "",
+        email: r.email || "",
+        phone: r.phone,
+        slug: r.store_id || "",
+        status: r.status || "pending",
+        createdAt: r.created_at || "",
+        subscription: r.subscription || "free",
+      }));
+    },
   });
 
-  const handleApprove = useCallback(
-    async (tenantId: string) => {
-      await approveTenant(tenantId);
-      queryClient.invalidateQueries({ queryKey: ["pending-approvals"] });
-      queryClient.invalidateQueries({ queryKey: ["companies"] });
-    },
-    [queryClient]
-  );
+  const invalidate = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ["pending-approvals"] });
+    queryClient.invalidateQueries({ queryKey: ["companies"] });
+  }, [queryClient]);
 
-  const handleReject = useCallback(
-    async (tenantId: string) => {
-      await rejectTenant(tenantId);
-      queryClient.invalidateQueries({ queryKey: ["pending-approvals"] });
-      queryClient.invalidateQueries({ queryKey: ["companies"] });
-    },
-    [queryClient]
-  );
+  const handleApprove = useCallback(async (tenantId: string) => {
+    await getSupabase()
+      .from("tenants")
+      .update({ status: "active", activated_at: new Date().toISOString() })
+      .eq("id", tenantId);
+    invalidate();
+  }, [invalidate]);
+
+  const handleReject = useCallback(async (tenantId: string) => {
+    await getSupabase()
+      .from("tenants")
+      .update({ status: "rejected" })
+      .eq("id", tenantId);
+    invalidate();
+  }, [invalidate]);
 
   return { approvals, loading, handleApprove, handleReject };
 }

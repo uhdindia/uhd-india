@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAuth, verifyTenantAccess } from "@/lib/firestoreServer";
-import { getAdminDb } from "@/lib/firebaseAdmin";
+import { verifyAuth, verifyTenantAccess } from "@/lib/supabaseServer";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import { rateLimit } from "@/lib/rateLimit";
-import { FieldValue } from "firebase-admin/firestore";
 import type { Contract } from "@/types/contracts";
 
 export async function POST(req: NextRequest) {
-  // Rate limit: 5 requests per minute per IP
   const rateLimitResponse = rateLimit(req, { max: 5, windowMs: 60_000, keyPrefix: "send-sign-email" });
   if (rateLimitResponse) return rateLimitResponse;
 
-  // Auth
   const { user, response: authResponse } = await verifyAuth(req);
   if (authResponse) return authResponse;
 
@@ -28,70 +25,59 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Verify tenant membership
   const hasAccess = await verifyTenantAccess(user!.id, tenantId, user!.email);
   if (!hasAccess) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   try {
-    const db = getAdminDb();
-    const contractSnap = await db.doc(`tenants/${tenantId}/contracts/${contractId}`).get();
-    if (!contractSnap.exists) {
+    const supabase = getSupabaseAdmin();
+
+    const { data: contractData, error: fetchError } = await supabase
+      .from("contracts")
+      .select("*")
+      .eq("id", contractId)
+      .eq("tenant_id", tenantId)
+      .single();
+
+    if (fetchError || !contractData) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
     }
 
-    const contract = contractSnap.data() as Contract;
+    const contract = contractData as Contract & { sign_token?: string; sign_token_expiry?: string };
 
-    // Verify token matches and hasn't expired
-    if (contract.signToken !== token) {
+    if (contract.sign_token !== token) {
       return NextResponse.json({ error: "Invalid sign token" }, { status: 400 });
     }
-    if (contract.signTokenExpiry) {
-      const expiry = new Date(
-        typeof contract.signTokenExpiry === "string"
-          ? contract.signTokenExpiry
-          : contract.signTokenExpiry?.toDate?.() ?? contract.signTokenExpiry
-      );
-      if (expiry < new Date()) {
-        return NextResponse.json({ error: "Sign token has expired" }, { status: 400 });
-      }
+    if (contract.sign_token_expiry && new Date(contract.sign_token_expiry) < new Date()) {
+      return NextResponse.json({ error: "Sign token has expired" }, { status: 400 });
     }
 
-    // Build signing URL
-    const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL ||
-      `https://${req.headers.get("host")}`;
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL || `https://${req.headers.get("host")}`;
     const signingUrl = `${appUrl}/sign/${token}`;
 
-    // Send email via existing send-email route
-    const baseUrl =
-      process.env.NEXT_PUBLIC_APP_URL ||
-      `https://${req.headers.get("host")}`;
-
-    await fetch(`${baseUrl}/api/send-email`, {
+    await fetch(`${appUrl}/api/send-email`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         type: "contract_signing",
-        to: contract.partyB.email,
-        partyBName: contract.partyB.name,
+        to: contract.partyB?.email,
+        partyBName: contract.partyB?.name,
         contractTitle: contract.title,
         contractNumber: contract.contractNumber,
         signingUrl,
-        tenantBusinessName: contract.partyA.name,
+        tenantBusinessName: contract.partyA?.name,
       }),
     });
 
     // Log activity
-    await db
-      .collection(`tenants/${tenantId}/contracts/${contractId}/activityLog`)
-      .add({
-        action: "signing_email_sent",
-        summary: `Signing email sent to ${contract.partyB.email}`,
-        actorId: user!.id,
-        createdAt: FieldValue.serverTimestamp(),
-      });
+    await supabase.from("contract_activity_log").insert({
+      contract_id: contractId,
+      tenant_id: tenantId,
+      action: "signing_email_sent",
+      summary: `Signing email sent to ${contract.partyB?.email}`,
+      actor_id: user!.id,
+    });
 
     return NextResponse.json({ success: true });
   } catch (err) {

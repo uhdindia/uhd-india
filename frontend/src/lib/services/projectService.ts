@@ -1,14 +1,11 @@
-import { getDb } from "@/lib/firebase";
-import {
-  doc,
-  addDoc,
-  collection,
-  writeBatch,
-  serverTimestamp,
-} from "firebase/firestore";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import { getDefaultPhases } from "./taskTemplates";
 import type { Lead } from "@/hooks/useLeads";
 import type { Order } from "@/hooks/useOrders";
+
+export type { Phase, Task, TaskAttachment, TaskComment } from "@/lib/services/taskTemplates";
+
+// ── Interfaces ────────────────────────────────────────────────────────────────
 
 export interface Project {
   id: string;
@@ -54,173 +51,9 @@ export interface ActivityLogEntry {
   timestamp: string;
 }
 
-export async function createProjectFromLead(lead: Lead, tenantId: string): Promise<string> {
-  if (lead.projectId) {
-    return lead.projectId;
-  }
-
-  const db = getDb();
-  const phases = getDefaultPhases("Residential");
-  const clientName = lead.name;
-
-  // 1. Create project document
-  const projectRef = await addDoc(collection(db, `tenants/${tenantId}/projects`), {
-    leadId: lead.id,
-    customerId: lead.customerId || null,
-    estimateId: lead.estimateId || null,
-    name: `${clientName} - Interior`,
-    clientName,
-    clientEmail: lead.email,
-    clientPhone: lead.phone,
-    clientCity: lead.city || null,
-    contractValue: lead.estimatedValue || 0,
-    status: "planning",
-    progress: 0,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  const projectId = projectRef.id;
-
-  // 2. Insert phases and tasks using batch
-  const batch = writeBatch(db);
-
-  for (const phase of phases) {
-    const phaseRef = doc(collection(db, `tenants/${tenantId}/projects/${projectId}/phases`));
-    batch.set(phaseRef, {
-      name: phase.name,
-      sortOrder: phase.order,
-      status: "pending",
-      createdAt: serverTimestamp(),
-    });
-
-    if (phase.tasks && phase.tasks.length > 0) {
-      for (let idx = 0; idx < phase.tasks.length; idx++) {
-        const task = phase.tasks[idx];
-        const taskRef = doc(collection(db, `tenants/${tenantId}/projects/${projectId}/tasks`));
-        batch.set(taskRef, {
-          phaseId: phaseRef.id,
-          name: task.name,
-          sortOrder: idx + 1,
-          status: "pending",
-          progress: 0,
-          createdAt: serverTimestamp(),
-        });
-      }
-    }
-  }
-
-  // 3. Include lead update in the batch (atomic with phases/tasks)
-  batch.update(doc(db, `tenants/${tenantId}/leads`, lead.id), {
-    projectId,
-    stage: "won",
-    status: "converted",
-    updatedAt: serverTimestamp(),
-  });
-
-  await batch.commit();
-
-  // 4. Insert activity logs (fire-and-forget)
-  await Promise.allSettled([
-    addDoc(collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`), {
-      entityType: "lead",
-      entityId: lead.id,
-      action: "status_changed",
-      summary: `Converted to project ${projectId}`,
-      createdAt: serverTimestamp(),
-    }),
-    addDoc(collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`), {
-      entityType: "project",
-      entityId: projectId,
-      action: "created",
-      summary: `Project created from won lead ${lead.id}`,
-      createdAt: serverTimestamp(),
-    }),
-  ]);
-
-  return projectId;
-}
-
-export async function createProjectFromOrder(order: Order, tenantId: string): Promise<string> {
-  const db = getDb();
-  const phases = getDefaultPhases(order.segment || "Residential");
-  const clientName = order.customerName || order.clientName || "Unknown";
-
-  // 1. Create project document
-  const projectRef = await addDoc(collection(db, `tenants/${tenantId}/projects`), {
-    leadId: null,
-    estimateId: order.id,
-    name: `${clientName} - ${order.segment || "Interior"}`,
-    clientName,
-    clientEmail: order.customerEmail || order.clientEmail || "",
-    clientPhone: order.customerPhone || order.clientPhone || "",
-    clientCity: order.customerCity || null,
-    contractValue: order.totalAmount || 0,
-    status: "planning",
-    managerId: order.assignedTo || null,
-    progress: 0,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  const projectId = projectRef.id;
-
-  // 2. Insert phases, tasks, and estimate update using batch (atomic)
-  const batch = writeBatch(db);
-
-  for (const phase of phases) {
-    const phaseRef = doc(collection(db, `tenants/${tenantId}/projects/${projectId}/phases`));
-    batch.set(phaseRef, {
-      name: phase.name,
-      sortOrder: phase.order,
-      status: "pending",
-      createdAt: serverTimestamp(),
-    });
-
-    if (phase.tasks && phase.tasks.length > 0) {
-      for (let idx = 0; idx < phase.tasks.length; idx++) {
-        const task = phase.tasks[idx];
-        const taskRef = doc(collection(db, `tenants/${tenantId}/projects/${projectId}/tasks`));
-        batch.set(taskRef, {
-          phaseId: phaseRef.id,
-          name: task.name,
-          sortOrder: idx + 1,
-          status: "pending",
-          progress: 0,
-          createdAt: serverTimestamp(),
-        });
-      }
-    }
-  }
-
-  // 3. Include estimate status update in the batch (atomic)
-  batch.update(doc(db, `tenants/${tenantId}/estimates`, order.id), {
-    status: "approved",
-    updatedAt: serverTimestamp(),
-  });
-
-  await batch.commit();
-
-  // 4. Insert activity logs (fire-and-forget)
-  await Promise.allSettled([
-    addDoc(collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`), {
-      entityType: "estimate",
-      entityId: order.id,
-      action: "status_changed",
-      summary: `Converted to project ${projectId}`,
-      createdAt: serverTimestamp(),
-    }),
-    addDoc(collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`), {
-      entityType: "project",
-      entityId: projectId,
-      action: "created",
-      summary: `Project created from approved order ${order.id}`,
-      createdAt: serverTimestamp(),
-    }),
-  ]);
-
-  return projectId;
-}
+// ── Activity Log ──────────────────────────────────────────────────────────────
+// Activity is tracked inline via the project's phases/timeline JSONB column.
+// This function touches updated_at to signal a change occurred.
 
 export async function logActivity(
   tenantId: string,
@@ -233,15 +66,114 @@ export async function logActivity(
     performedByName?: string;
     metadata?: Record<string, any>;
   }
-) {
-  const db = getDb();
-  await addDoc(collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`), {
-    entityType: entry.entityType,
-    entityId: entry.entityId || projectId,
-    action: "updated",
-    summary: entry.action,
-    actorId: entry.performedBy || null,
-    metadata: entry.metadata || null,
-    createdAt: serverTimestamp(),
-  });
+): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  await supabase
+    .from("projects")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", projectId);
+}
+
+// ── Create Project From Lead ──────────────────────────────────────────────────
+
+export async function createProjectFromLead(
+  lead: Lead,
+  tenantId: string
+): Promise<string> {
+  if ((lead as any).projectId) {
+    return (lead as any).projectId;
+  }
+
+  const supabase = getSupabaseAdmin();
+  const phases = getDefaultPhases("Residential");
+  const clientName = lead.name;
+  const now = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from("projects")
+    .insert({
+      lead_id: lead.id,
+      customer_id: (lead as any).customerId || (lead as any).customer_id || null,
+      estimate_id: (lead as any).estimateId || null,
+      name: `${clientName} - Interior`,
+      client_name: clientName,
+      client_email: lead.email,
+      client_phone: lead.phone,
+      client_city: (lead as any).city || null,
+      contract_value: (lead as any).estimatedValue || 0,
+      status: "planning",
+      health_status: "on_track",
+      progress: 0,
+      phases: JSON.stringify(phases),
+      created_at: now,
+      updated_at: now,
+    })
+    .select("id")
+    .single();
+
+  if (error) throw error;
+
+  const projectId = data.id;
+
+  // Back-link lead to project and mark as converted
+  await supabase
+    .from("leads")
+    .update({
+      project_id: projectId,
+      stage: "won",
+      status: "converted",
+      updated_at: now,
+    })
+    .eq("id", lead.id);
+
+  return projectId;
+}
+
+// ── Create Project From Order ─────────────────────────────────────────────────
+
+export async function createProjectFromOrder(
+  order: Order,
+  tenantId: string
+): Promise<string> {
+  const supabase = getSupabaseAdmin();
+  const phases = getDefaultPhases((order as any).segment || "Residential");
+  const clientName =
+    (order as any).customerName || (order as any).clientName || "Unknown";
+  const now = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from("projects")
+    .insert({
+      lead_id: null,
+      estimate_id: order.id,
+      name: `${clientName} - ${(order as any).segment || "Interior"}`,
+      client_name: clientName,
+      client_email:
+        (order as any).customerEmail || (order as any).clientEmail || "",
+      client_phone:
+        (order as any).customerPhone || (order as any).clientPhone || "",
+      client_city: (order as any).customerCity || null,
+      contract_value: (order as any).totalAmount || 0,
+      status: "planning",
+      health_status: "on_track",
+      manager_id: (order as any).assignedTo || null,
+      progress: 0,
+      phases: JSON.stringify(phases),
+      created_at: now,
+      updated_at: now,
+    })
+    .select("id")
+    .single();
+
+  if (error) throw error;
+
+  const projectId = data.id;
+
+  // Update the estimate/order to approved status
+  await supabase
+    .from("estimates")
+    .update({ status: "approved", updated_at: now })
+    .eq("id", order.id);
+
+  return projectId;
 }

@@ -210,7 +210,7 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
 
   const { tenant, loading, isAuthenticated, logout } = useTenantAuth()
   const { brand }                                    = useBrand(tenant?.id ?? null)
-  const { roles, firebaseUser, userType }            = useCurrentUser()
+  const { roles, user: currentUserObj, userType }            = useCurrentUser()
   const { stats: contractStats }                     = useContracts(tenant?.id ?? null)
   const { leads }                                    = useLeads(tenant?.id ?? null)
 
@@ -237,7 +237,7 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
   const leadsCount      = leads.length
   const expiringCount   = contractStats.expiring
 
-  const displayName  = firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Admin'
+  const displayName  = currentUserObj?.displayName || currentUserObj?.email?.split('@')[0] || 'Admin'
   const primaryRole  = roles[0] ?? 'owner'
   const initials     = getInitials(displayName)
   const roleMeta     = ROLE_META[primaryRole] ?? { label: primaryRole.replace(/_/g, ' '), color: '#8E8E93' }
@@ -316,7 +316,7 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
           </div>
         </div>
         <button
-          onClick={() => { if (tenant?.id) window.open(`/${tenant.id}`, '_blank') }}
+          onClick={() => { if (tenant?.id) window.open('/', '_blank') }}
           title="Open website"
           className="h-6 w-6 rounded-md flex items-center justify-center flex-shrink-0 transition-all"
           style={{ color: 'var(--fg-400)' }}
@@ -653,7 +653,7 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.97 }}
-            onClick={() => { if (tenant?.id) window.open(`/${tenant.id}/estimate`, '_blank') }}
+            onClick={() => { if (tenant?.id) window.open('/estimate', '_blank') }}
             className="hidden md:flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-[12px] font-[600]"
             style={{
               background: 'linear-gradient(135deg, var(--brand), var(--brand-dark))',

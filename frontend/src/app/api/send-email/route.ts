@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { rateLimit } from "@/lib/rateLimit";
+import { COMPANY_ID, COMPANY_NAME } from "@/lib/constants";
 
 export async function POST(req: NextRequest) {
     // Rate limit: 10 emails per minute per IP
@@ -11,7 +12,7 @@ export async function POST(req: NextRequest) {
         type,
         name, email, phone,
         projectType, totalAmount,
-        tenantId, tenantEmail, tenantBusinessName,
+        // tenantId, tenantEmail, tenantBusinessName come from constants
         // lead_won fields
         leadName, clientEmail, estimatedValue,
         // project_assigned fields
@@ -28,7 +29,8 @@ export async function POST(req: NextRequest) {
         },
     });
 
-    const businessName = tenantBusinessName || "Interior Studio";
+    const businessName = COMPANY_NAME;
+    const tenantEmail = process.env.OWNER_EMAIL || process.env.GMAIL_USER || "";
 
     try {
         // ── Welcome email (sent right after signup, no estimate data needed) ──

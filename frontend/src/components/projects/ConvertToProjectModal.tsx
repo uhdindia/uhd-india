@@ -21,8 +21,7 @@ import {
 } from "@/components/ui/select";
 import type { Lead } from "@/hooks/useLeads";
 import { createProjectFromLead } from "@/lib/services/projectService";
-import { getDb } from "@/lib/firebase";
-import { doc, updateDoc, serverTimestamp } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 
 interface Employee {
   id: string;
@@ -68,30 +67,24 @@ export function ConvertToProjectModal({
     if (!projectName.trim()) return;
     setSaving(true);
     try {
-      const db = getDb();
+      const supabase = getSupabase();
 
       // 1. Create project (with default phases/tasks)
       const projectId = await createProjectFromLead(lead, tenantId);
 
       // 2. Patch with additional fields from modal
-      const updates: Record<string, any> = {
-        name: projectName.trim(),
-        updatedAt: serverTimestamp(),
-      };
-      if (description)            updates.description   = description;
-      if (startDate)              updates.startDate      = startDate;
-      if (endDate)                updates.targetEndDate  = endDate;
-      if (designerId !== "none")  updates.designerId     = designerId;
-      if (supervisorId !== "none") updates.supervisorId  = supervisorId;
-      if (managerId !== "none")   updates.managerId      = managerId;
+      const updates: Record<string, any> = { project_name: projectName.trim() };
+      if (description)             updates.description      = description;
+      if (startDate)               updates.start_date       = startDate;
+      if (endDate)                 updates.expected_end_date = endDate;
+      if (designerId !== "none")   updates.assigned_designer = designerId;
+      if (supervisorId !== "none") updates.assigned_supervisor = supervisorId;
+      if (managerId !== "none")    updates.assigned_to      = managerId;
 
-      await updateDoc(doc(db, `tenants/${tenantId}/projects`, projectId), updates);
+      await supabase.from("projects").update(updates).eq("id", projectId).eq("tenant_id", tenantId);
 
       // 3. Link lead → project
-      await updateDoc(doc(db, `tenants/${tenantId}/leads`, lead.id), {
-        projectId,
-        updatedAt: serverTimestamp(),
-      });
+      await supabase.from("leads").update({ project_id: projectId }).eq("id", lead.id).eq("tenant_id", tenantId);
 
       onConverted(projectId);
       onClose();

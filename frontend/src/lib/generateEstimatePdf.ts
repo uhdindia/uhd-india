@@ -1,9 +1,6 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import { getDb } from "@/lib/firebase";
-import { getFirebaseStorage } from "@/lib/firebase";
-import { doc, getDoc, updateDoc, collection, query, where, getDocs } from "firebase/firestore";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { getSupabase } from "@/lib/supabase";
 
 interface EstimateData {
     customerInfo: {
@@ -39,30 +36,30 @@ export async function generateEstimatePDF(
     options: { download?: boolean; uploadToStorage?: boolean; tenantId?: string } = { download: true, uploadToStorage: true }
 ): Promise<{ success: boolean; pdfUrl?: string }> {
     try {
-        const db = getDb();
-
-        // Find estimate in tenant's estimates collection
+        // Find estimate in Supabase
         let estimateData: EstimateData | null = null;
 
-        if (options.tenantId) {
-            const estimateRef = doc(db, `tenants/${options.tenantId}/estimates`, estimateId);
-            const estimateSnap = await getDoc(estimateRef);
+        const query = getSupabase()
+            .from("estimates")
+            .select("id,customer_info,project_summary,total_amount,tenant_id,created_at")
+            .eq("id", estimateId);
+        if (options.tenantId) query.eq("tenant_id", options.tenantId);
+        const { data: estimateRow } = await query.single();
 
-            if (estimateSnap.exists()) {
-                const data = estimateSnap.data();
-                estimateData = {
-                    customerInfo: data.customer_info,
-                    segment: data.project_summary?.segment,
-                    plan: data.project_summary?.plan,
-                    carpetArea: data.project_summary?.carpetArea,
-                    bedrooms: data.project_summary?.bedrooms,
-                    bathrooms: data.project_summary?.bathrooms,
-                    configuration: data.project_summary?.configuration,
-                    totalAmount: data.total_amount,
-                    tenantId: data.tenant_id || options.tenantId,
-                    createdAt: data.created_at,
-                };
-            }
+        if (estimateRow) {
+            const ps = estimateRow.project_summary || {};
+            estimateData = {
+                customerInfo: estimateRow.customer_info,
+                segment: ps.segment,
+                plan: ps.plan,
+                carpetArea: ps.carpetArea,
+                bedrooms: ps.bedrooms,
+                bathrooms: ps.bathrooms,
+                configuration: ps.configuration,
+                totalAmount: estimateRow.total_amount,
+                tenantId: estimateRow.tenant_id || options.tenantId || "",
+                createdAt: estimateRow.created_at,
+            };
         }
 
         if (!estimateData) {
@@ -159,9 +156,12 @@ export async function generateEstimatePDF(
         pdf.text("Item Breakdown", 14, currentY);
 
         // Fetch pricing config to get item names
-        const pricingRef = doc(db, `tenants/${estimateData.tenantId}/pricing/config`);
-        const pricingSnap = await getDoc(pricingRef);
-        const pricingConfig = pricingSnap.exists() ? pricingSnap.data() : null;
+        const { data: pricingRow } = await getSupabase()
+            .from("pricing_config")
+            .select("config")
+            .eq("id", "main")
+            .single();
+        const pricingConfig = pricingRow?.config || null;
 
         const itemBreakdown: any[] = [];
 
@@ -312,23 +312,23 @@ export async function generateEstimatePDF(
 
         let pdfUrl: string | undefined;
 
-        // Upload to Firebase Storage if enabled
+        // Upload to Supabase Storage if enabled
         if (options.uploadToStorage) {
             try {
-                const storage = getFirebaseStorage();
+                const supabase = getSupabase();
                 const pdfBlob = pdf.output("blob");
                 const storagePath = `estimates/${estimateId}.pdf`;
-                const storageRef = ref(storage, storagePath);
 
-                await uploadBytes(storageRef, pdfBlob, {
+                await supabase.storage.from("estimates").upload(storagePath, pdfBlob, {
                     contentType: "application/pdf",
+                    upsert: true,
                 });
 
-                pdfUrl = await getDownloadURL(storageRef);
+                const { data: urlData } = supabase.storage.from("estimates").getPublicUrl(storagePath);
+                pdfUrl = urlData.publicUrl;
 
                 // Update the estimate record with pdfUrl
-                const estimateDocRef = doc(db, `tenants/${estimateData.tenantId}/estimates`, estimateId);
-                await updateDoc(estimateDocRef, { pdf_url: pdfUrl });
+                await supabase.from("estimates").update({ pdf_url: pdfUrl }).eq("id", estimateId);
             } catch (uploadError) {
                 console.error("Error uploading PDF to storage:", uploadError);
                 // Continue with download even if upload fails

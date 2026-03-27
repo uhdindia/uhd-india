@@ -1,45 +1,12 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { getFirebaseAuth, getDb } from "@/lib/firebase";
-import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signInWithPopup,
-  GoogleAuthProvider,
-  sendPasswordResetEmail,
-  signOut as firebaseSignOut,
-  type User,
-} from "firebase/auth";
-import {
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  collection,
-  query,
-  where,
-  limit,
-  serverTimestamp,
-} from "firebase/firestore";
-import { ensureTenantSlug } from "@/lib/firestoreHelpers";
+import { getSupabase } from "@/lib/supabase";
+import type { User } from "@supabase/supabase-js";
 
 // ---------- Types ----------
 
-export interface Tenant {
-  id: string;
-  ownerId?: string;
-  name: string;
-  email: string;
-  phone?: string;
-  slug: string;
-  status: "pending" | "active" | "inactive" | "rejected";
-  createdAt: string;
-  approvedAt?: string;
-  subscription: "free" | "basic" | "pro" | "enterprise";
-  settings?: Record<string, any>;
-}
+export type AuthRole = "admin" | "sales" | "designer" | "customer" | "anonymous" | "superadmin";
 
 export interface Customer {
   uid: string;
@@ -52,64 +19,28 @@ export interface Customer {
   lastLogin: any;
 }
 
-export type AuthRole = "superadmin" | "admin" | "customer" | "anonymous";
+// Normalized user that has both .id and .uid for backward compat
+export interface NormalizedUser {
+  id: string;
+  uid: string; // alias for id
+  email: string | null;
+  displayName: string | null;
+}
 
 interface AuthState {
-  user: User | null;
+  user: NormalizedUser | null;
   role: AuthRole;
-  tenant: Tenant | null;
   customer: Customer | null;
   loading: boolean;
   error: string;
 }
 
-// ---------- Tenant cache (module-level singleton) ----------
-
-const tenantCache: Record<string, { data: Tenant; ts: number }> = {};
-const CACHE_TTL = 5 * 60 * 1000;
-
-function getCachedTenant(email: string): Tenant | null {
-  const entry = tenantCache[email];
-  if (entry && Date.now() - entry.ts < CACHE_TTL) return entry.data;
-  return null;
-}
-
-function setCachedTenant(email: string, data: Tenant) {
-  tenantCache[email] = { data, ts: Date.now() };
-}
-
-function clearCachedTenant(email: string) {
-  delete tenantCache[email];
-}
-
-// ---------- DB helpers ----------
-
-function docToTenant(id: string, data: any): Tenant {
+function toNormalizedUser(user: User): NormalizedUser {
   return {
-    id,
-    ownerId: data.ownerId || data.owner_id,
-    name: data.name,
-    email: data.email,
-    phone: data.phone,
-    slug: data.slug,
-    status: data.status,
-    createdAt: data.createdAt || data.created_at || "",
-    approvedAt: data.approvedAt || data.approved_at,
-    subscription: data.subscription || "free",
-    settings: data.settings,
-  };
-}
-
-function docToCustomer(uid: string, data: any): Customer {
-  return {
-    uid,
-    email: data.email,
-    displayName: data.displayName || data.display_name || "",
-    photoURL: data.photoURL || data.photo_url,
-    phoneNumber: data.phoneNumber || data.phone_number,
-    city: data.city,
-    createdAt: data.createdAt || data.created_at,
-    lastLogin: data.lastLogin || data.last_login,
+    id: user.id,
+    uid: user.id, // backward compat
+    email: user.email ?? null,
+    displayName: user.user_metadata?.full_name ?? user.email?.split("@")[0] ?? null,
   };
 }
 
@@ -119,32 +50,31 @@ export function useAuth() {
   const [state, setState] = useState<AuthState>({
     user: null,
     role: "anonymous",
-    tenant: null,
     customer: null,
     loading: true,
     error: "",
   });
   const resolvingRef = useRef(false);
 
-  // Resolve user role + data from a Firebase User
   const resolveUser = useCallback(async (authUser: User) => {
     if (resolvingRef.current) return;
     resolvingRef.current = true;
-
-    const db = getDb();
+    const supabase = getSupabase();
 
     try {
-      // Step 1: Check users doc for role
-      const userDoc = await getDoc(doc(db, "users", authUser.uid));
-      const userData = userDoc.exists() ? userDoc.data() : null;
-      const dbRole = userData?.role as string | undefined;
+      const { data: userData } = await supabase
+        .from("users")
+        .select("role, name, phone")
+        .eq("id", authUser.id)
+        .single();
 
-      // --- Superadmin ---
-      if (dbRole === "superadmin") {
+      const dbRole = userData?.role as string | undefined;
+      const normalized = toNormalizedUser(authUser);
+
+      if (dbRole === "admin" || dbRole === "sales" || dbRole === "designer" || dbRole === "superadmin") {
         setState({
-          user: authUser,
-          role: "superadmin",
-          tenant: null,
+          user: normalized,
+          role: dbRole as AuthRole,
           customer: null,
           loading: false,
           error: "",
@@ -152,111 +82,31 @@ export function useAuth() {
         return;
       }
 
-      // --- Admin / Tenant owner ---
-      if (dbRole === "admin" || !dbRole) {
-        const email = authUser.email || "";
-        const cached = getCachedTenant(email);
-
-        if (cached) {
-          setState({
-            user: authUser,
-            role: "admin",
-            tenant: cached,
-            customer: null,
-            loading: false,
-            error: "",
-          });
-          return;
-        }
-
-        // Look up tenant by email first (owner flow)
-        const tenantByEmailSnap = await getDocs(
-          query(collection(db, "tenants"), where("email", "==", email), limit(1))
-        );
-
-        if (!tenantByEmailSnap.empty) {
-          const tDoc = tenantByEmailSnap.docs[0];
-          const tenant = docToTenant(tDoc.id, tDoc.data());
-          setCachedTenant(email, tenant);
-          setState({
-            user: authUser,
-            role: "admin",
-            tenant,
-            customer: null,
-            loading: false,
-            error: "",
-          });
-          // Backfill slug if missing (fire-and-forget, don't block auth)
-          if (!tenant.slug) {
-            ensureTenantSlug(tenant.id, tenant.name).then((slug) => {
-              tenant.slug = slug;
-              setCachedTenant(email, { ...tenant, slug });
-              setState((prev) => prev.tenant?.id === tenant.id
-                ? { ...prev, tenant: { ...prev.tenant!, slug } }
-                : prev
-              );
-            }).catch((err) => console.warn("Slug backfill failed:", err));
-          }
-          return;
-        }
-
-        // Fallback: look up tenant by tenant_id from users doc
-        if (userData?.tenantId || userData?.tenant_id) {
-          const tid = userData.tenantId || userData.tenant_id;
-          const tenantDoc = await getDoc(doc(db, "tenants", tid));
-          if (tenantDoc.exists()) {
-            const tenant = docToTenant(tenantDoc.id, tenantDoc.data());
-            setCachedTenant(email, tenant);
-            setState({
-              user: authUser,
-              role: "admin",
-              tenant,
-              customer: null,
-              loading: false,
-              error: "",
-            });
-            // Backfill slug if missing (fire-and-forget)
-            if (!tenant.slug) {
-              ensureTenantSlug(tenant.id, tenant.name).then((slug) => {
-                tenant.slug = slug;
-                setCachedTenant(email, { ...tenant, slug });
-                setState((prev) => prev.tenant?.id === tenant.id
-                  ? { ...prev, tenant: { ...prev.tenant!, slug } }
-                  : prev
-                );
-              }).catch((err) => console.warn("Slug backfill failed:", err));
-            }
-            return;
-          }
-        }
+      if (!dbRole) {
+        setState({ user: normalized, role: "admin", customer: null, loading: false, error: "" });
+        return;
       }
 
-      // --- Customer ---
-      if (dbRole === "customer" || !dbRole) {
-        const customerDoc = await getDoc(doc(db, "customers", authUser.uid));
-
-        if (customerDoc.exists()) {
-          setState({
-            user: authUser,
-            role: "customer",
-            tenant: null,
-            customer: docToCustomer(authUser.uid, customerDoc.data()),
-            loading: false,
-            error: "",
-          });
-          return;
-        }
+      if (dbRole === "customer") {
+        const now = new Date().toISOString();
+        setState({
+          user: normalized,
+          role: "customer",
+          customer: {
+            uid: authUser.id,
+            email: authUser.email ?? "",
+            displayName: userData?.name ?? authUser.email?.split("@")[0] ?? "",
+            phoneNumber: userData?.phone,
+            createdAt: now,
+            lastLogin: now,
+          },
+          loading: false,
+          error: "",
+        });
+        return;
       }
 
-      // Authenticated but no matching profile
-      setState({
-        user: authUser,
-        role: "anonymous",
-        tenant: null,
-        customer: null,
-        loading: false,
-        error: "",
-      });
+      setState({ user: normalized, role: "anonymous", customer: null, loading: false, error: "" });
     } catch (err) {
       console.error("Error resolving auth:", err);
       setState((prev) => ({ ...prev, loading: false }));
@@ -265,125 +115,46 @@ export function useAuth() {
     }
   }, []);
 
-  // Single auth listener
   useEffect(() => {
-    const auth = getFirebaseAuth();
+    const supabase = getSupabase();
 
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      if (user) {
-        resolveUser(user);
+    // Get initial session
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) {
+        resolveUser(session.user);
       } else {
-        setState({
-          user: null,
-          role: "anonymous",
-          tenant: null,
-          customer: null,
-          loading: false,
-          error: "",
-        });
+        setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
       }
     });
 
-    return () => unsubscribe();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        resolveUser(session.user);
+      } else {
+        setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
+      }
+    });
+
+    return () => subscription.unsubscribe();
   }, [resolveUser]);
 
   // ---------- Actions ----------
 
-  /** Login for tenant admins / owners */
   const loginTenant = useCallback(async (email: string, password: string): Promise<boolean> => {
     setState((prev) => ({ ...prev, error: "", loading: true }));
-    const auth = getFirebaseAuth();
-    const db = getDb();
+    const supabase = getSupabase();
 
     try {
-      const cred = await signInWithEmailAndPassword(auth, email, password);
-      const uid = cred.user.uid;
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) throw error;
 
-      // Resolve tenant
-      let tenantData: Tenant | null = null;
-      let tenantRole: "owner" | "admin" = "owner";
-
-      // Try owner flow
-      const tenantByEmailSnap = await getDocs(
-        query(collection(db, "tenants"), where("email", "==", email), limit(1))
-      );
-
-      if (!tenantByEmailSnap.empty) {
-        const tDoc = tenantByEmailSnap.docs[0];
-        tenantData = docToTenant(tDoc.id, tDoc.data());
-      } else {
-        // Try admin flow via users doc
-        const userDoc = await getDoc(doc(db, "users", uid));
-        const userData = userDoc.exists() ? userDoc.data() : null;
-        const tid = userData?.tenantId || userData?.tenant_id;
-
-        if (tid && userData?.role === "admin") {
-          const tenantDoc = await getDoc(doc(db, "tenants", tid));
-          if (tenantDoc.exists()) {
-            tenantData = docToTenant(tenantDoc.id, tenantDoc.data());
-            tenantRole = "admin";
-          }
-        }
-      }
-
-      if (!tenantData) {
-        setState((prev) => ({
-          ...prev,
-          error: "No designer account found with this email",
-          loading: false,
-        }));
-        await firebaseSignOut(auth);
-        return false;
-      }
-
-      if (tenantData.status !== "active") {
-        const messages: Record<string, string> = {
-          pending: "Your account is pending approval from the super admin",
-          rejected: "Your account has been rejected",
-          inactive: "Your account has been deactivated",
-        };
-        setState((prev) => ({
-          ...prev,
-          error: messages[tenantData!.status] || "Your account is not active",
-          loading: false,
-        }));
-        await firebaseSignOut(auth);
-        return false;
-      }
-
-      setCachedTenant(email, tenantData);
-
-      // Sync users doc
-      await setDoc(
-        doc(db, "users", uid),
-        {
-          email,
-          role: "admin",
-          tenantRole,
-          tenantId: tenantData.id,
-          lastLogin: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch((err) => console.error("Failed to sync admin user:", err));
-
-      setState({
-        user: cred.user,
-        role: "admin",
-        tenant: tenantData,
-        customer: null,
-        loading: false,
-        error: "",
-      });
-
-      // Backfill slug if missing (fire-and-forget)
-      if (!tenantData.slug) {
-        ensureTenantSlug(tenantData.id, tenantData.name).then((slug) => {
-          setCachedTenant(email, { ...tenantData!, slug });
-          setState((prev) => prev.tenant?.id === tenantData!.id
-            ? { ...prev, tenant: { ...prev.tenant!, slug } }
-            : prev
-          );
-        }).catch((err) => console.warn("Slug backfill failed:", err));
+      // Sync last_login
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user.id) {
+        void supabase
+          .from("users")
+          .update({ last_login: new Date().toISOString() })
+          .eq("id", session.user.id);
       }
 
       return true;
@@ -394,121 +165,87 @@ export function useAuth() {
     }
   }, []);
 
-  /** Login for superadmin */
-  const loginAdmin = useCallback(async (email: string, password: string): Promise<boolean> => {
-    setState((prev) => ({ ...prev, error: "", loading: true }));
-    const auth = getFirebaseAuth();
-
-    try {
-      await signInWithEmailAndPassword(auth, email, password);
-      // Auth state change listener will handle role resolution
-      return true;
-    } catch (err: any) {
-      console.error("Login failed:", err);
-      setState((prev) => ({ ...prev, error: "Invalid email or password", loading: false }));
-      return false;
-    }
-  }, []);
-
-  /** Login for customers (email/password) */
   const loginCustomer = useCallback(async (email: string, password: string) => {
-    const auth = getFirebaseAuth();
-    const db = getDb();
-    const cred = await signInWithEmailAndPassword(auth, email, password);
+    const supabase = getSupabase();
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) throw error;
 
-    // Update last_login (best effort)
-    await Promise.allSettled([
-      setDoc(doc(db, "customers", cred.user.uid), { lastLogin: serverTimestamp() }, { merge: true }),
-      setDoc(doc(db, "users", cred.user.uid), { lastLogin: serverTimestamp() }, { merge: true }),
-    ]);
+    if (data.user) {
+      void supabase
+        .from("users")
+        .update({ last_login: new Date().toISOString() })
+        .eq("id", data.user.id);
+    }
 
-    return { user: cred.user, session: null };
+    return { user: data.user, session: data.session };
   }, []);
 
-  /** Sign up customer */
   const signupCustomer = useCallback(
-    async (email: string, password: string, displayName: string, mobile: string, tenantId: string) => {
-      const auth = getFirebaseAuth();
-      const db = getDb();
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      const uid = cred.user.uid;
-      await setDoc(doc(db, "users", uid), {
+    async (email: string, password: string, displayName: string, mobile: string) => {
+      const supabase = getSupabase();
+      const { data, error } = await supabase.auth.signUp({ email, password });
+      if (error) throw error;
+
+      const uid = data.user!.id;
+      const now = new Date().toISOString();
+
+      // Upsert into users table
+      await supabase.from("users").upsert({
+        id: uid,
         email,
         name: displayName,
         phone: mobile,
         role: "customer",
-        tenantId,
-        lastLogin: serverTimestamp(),
-      }, { merge: true });
+        last_login: now,
+      });
 
-      await setDoc(doc(db, "customers", uid), {
-        email,
-        displayName,
-        phoneNumber: mobile,
-        lastLogin: serverTimestamp(),
-        createdAt: serverTimestamp(),
-      }, { merge: true });
-
-      const now = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         customer: { uid, email, displayName, phoneNumber: mobile, createdAt: now, lastLogin: now },
         role: "customer",
       }));
 
-      return { user: cred.user, session: null };
+      return { user: data.user, session: data.session };
     },
     []
   );
 
-  /** Google OAuth login for customers */
-  const loginWithGoogle = useCallback(async (_tenantId?: string) => {
-    const auth = getFirebaseAuth();
-    const provider = new GoogleAuthProvider();
-    const result = await signInWithPopup(auth, provider);
-    return { user: result.user, url: null };
-  }, []);
-
-  /** Password reset */
-  const resetPassword = useCallback(async (email: string) => {
-    const auth = getFirebaseAuth();
-    await sendPasswordResetEmail(auth, email);
-  }, []);
-
-  /** Unified logout */
-  const logout = useCallback(async () => {
-    const auth = getFirebaseAuth();
-    if (state.user?.email) {
-      clearCachedTenant(state.user.email);
-    }
-    await firebaseSignOut(auth);
-    setState({
-      user: null,
-      role: "anonymous",
-      tenant: null,
-      customer: null,
-      loading: false,
-      error: "",
+  const loginWithGoogle = useCallback(async () => {
+    const supabase = getSupabase();
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: typeof window !== "undefined" ? window.location.origin : undefined },
     });
-  }, [state.user?.email]);
+    if (error) throw error;
+    return { user: null, url: data.url };
+  }, []);
+
+  const resetPassword = useCallback(async (email: string) => {
+    const supabase = getSupabase();
+    const { error } = await supabase.auth.resetPasswordForEmail(email);
+    if (error) throw error;
+  }, []);
+
+  const logout = useCallback(async () => {
+    const supabase = getSupabase();
+    await supabase.auth.signOut();
+    setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
+  }, []);
 
   return {
-    // State
     user: state.user,
     role: state.role,
-    tenant: state.tenant,
     customer: state.customer,
     loading: state.loading,
     error: state.error,
     isAuthenticated: !!state.user && state.role !== "anonymous",
 
-    // Actions
     loginTenant,
-    loginAdmin,
     loginCustomer,
     signupCustomer,
     loginWithGoogle,
     resetPassword,
     logout,
+    loginAdmin: loginTenant,
   };
 }

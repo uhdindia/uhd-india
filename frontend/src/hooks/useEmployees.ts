@@ -24,7 +24,7 @@ export interface Employee {
   createdAt?: any;
 }
 
-function toEmployee(m: TeamMember): Employee {
+function toEmployee(m: TeamMember, tenantId: string | null): Employee {
   return {
     id: m.id,
     name: m.fullName,
@@ -34,7 +34,7 @@ function toEmployee(m: TeamMember): Employee {
     role: m.roles[0] || "member",
     roles: m.roles,
     isActive: m.isActive,
-    tenantId: m.tenantId,
+    tenantId: tenantId ?? "",
     authUid: m.userId,
     createdAt: m.joinedAt,
   };
@@ -43,7 +43,7 @@ function toEmployee(m: TeamMember): Employee {
 export function useEmployees(tenantId: string | null) {
   const team = useTeam(tenantId);
 
-  const employees = team.members.map(toEmployee);
+  const employees = team.members.map((m) => toEmployee(m, tenantId));
 
   const addEmployee = async (data: Omit<Employee, "id" | "tenantId" | "createdAt">) => {
     return team.addMember({

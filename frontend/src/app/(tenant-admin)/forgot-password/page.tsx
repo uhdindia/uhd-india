@@ -7,8 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { getFirebaseAuth } from "@/lib/firebase";
-import { sendPasswordResetEmail } from "firebase/auth";
+import { getSupabase } from "@/lib/supabase";
 import { Mail } from "lucide-react";
 
 export default function ForgotPasswordPage() {
@@ -32,17 +31,16 @@ export default function ForgotPasswordPage() {
                 return;
             }
 
-            // Send password reset email via Firebase Auth
-            const auth = getFirebaseAuth();
-            await sendPasswordResetEmail(auth, email);
+            // Send password reset email via Supabase Auth
+            const supabase = getSupabase();
+            const { error: resetError } = await supabase.auth.resetPasswordForEmail(email);
+            if (resetError) throw resetError;
 
             setSuccess(true);
         } catch (err: any) {
             console.error("Password reset error:", err);
-            if (err.code === "auth/too-many-requests") {
+            if (err.message?.includes("rate limit") || err.status === 429) {
                 setError("Too many requests. Please try again later");
-            } else if (err.code === "auth/user-not-found") {
-                setError("No account found with this email address");
             } else {
                 setError("Failed to send reset email. Please try again");
             }

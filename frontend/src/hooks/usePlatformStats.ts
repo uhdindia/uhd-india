@@ -1,9 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import { getDb } from "@/lib/firebase";
-import { collection, query } from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 
 export interface PlatformStats {
   totalCompanies: number;
@@ -27,56 +26,35 @@ const EMPTY: PlatformStats = {
   loading: true,
 };
 
-interface TenantRow {
-  id: string;
-  status: string;
-  activatedAt?: string;
-  createdAt?: string;
-}
-
-function mapDocToTenantRow(snap: any): TenantRow {
-  const data = snap.data() || {};
-  return {
-    id: snap.id,
-    status: data.status || "",
-    activatedAt: data.activatedAt || data.activated_at || undefined,
-    createdAt: data.createdAt || data.created_at || undefined,
-  };
-}
-
 export function usePlatformStats(): PlatformStats {
-  const db = getDb();
-
-  const tenantsQuery = useMemo(() => query(collection(db, "tenants")), [db]);
-
-  const { data: companies = [], isLoading } = useFirestoreQuery<TenantRow>({
+  const { data: companies = [], isLoading } = useQuery({
     queryKey: ["platform-stats"],
-    collectionRef: tenantsQuery,
-    mapDoc: mapDocToTenantRow,
-    staleTime: 60 * 1000,
+    queryFn: async () => {
+      const { data } = await getSupabase()
+        .from("tenants")
+        .select("id,status,activated_at,created_at");
+      return data || [];
+    },
+    staleTime: 60_000,
   });
 
   const stats = useMemo<PlatformStats>(() => {
-    if (companies.length === 0 && isLoading) {
-      return { ...EMPTY, loading: true };
-    }
+    if (companies.length === 0 && isLoading) return { ...EMPTY, loading: true };
 
     const now = new Date();
     const startOfThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const totalCompanies = companies.filter((c) => c.status !== "rejected").length;
-    const activeCompanies = companies.filter(
-      (c) => c.status === "active" && c.activatedAt
-    ).length;
+    const totalCompanies = companies.filter((c: any) => c.status !== "rejected").length;
+    const activeCompanies = companies.filter((c: any) => c.status === "active" && c.activated_at).length;
 
-    const companiesLastMonth = companies.filter((c) => {
-      if (!c.createdAt) return false;
-      return new Date(c.createdAt) < startOfThisMonth;
+    const companiesLastMonth = companies.filter((c: any) => {
+      if (!c.created_at) return false;
+      return new Date(c.created_at) < startOfThisMonth;
     }).length;
 
-    const companiesThisMonth = companies.filter((c) => {
-      if (!c.createdAt) return false;
-      return new Date(c.createdAt) >= startOfThisMonth;
+    const companiesThisMonth = companies.filter((c: any) => {
+      if (!c.created_at) return false;
+      return new Date(c.created_at) >= startOfThisMonth;
     }).length;
 
     const growthRate =

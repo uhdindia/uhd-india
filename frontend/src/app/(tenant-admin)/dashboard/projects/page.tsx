@@ -287,7 +287,7 @@ export default function ProjectsPage() {
     const file = e.target.files?.[0];
     if (!file || !pendingFileUpload) return;
     const { projectId, phaseId, taskId } = pendingFileUpload;
-    const uploadedBy = currentUser.employeeId || currentUser.firebaseUser?.uid || "unknown";
+    const uploadedBy = currentUser.employeeId || currentUser.user?.id || "unknown";
     await addTaskAttachment(projectId, phaseId, taskId, file, uploadedBy);
     setPendingFileUpload(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -295,8 +295,8 @@ export default function ProjectsPage() {
 
   const handleAddComment = async (projectId: string, phaseId: string, taskId: string) => {
     if (!commentText.trim()) return;
-    const authorId = currentUser.employeeId || currentUser.firebaseUser?.uid || "unknown";
-    const authorName = currentUser.firebaseUser?.displayName || "Admin";
+    const authorId = currentUser.employeeId || currentUser.user?.id || "unknown";
+    const authorName = currentUser.user?.displayName || "Admin";
     await addTaskComment(projectId, phaseId, taskId, commentText.trim(), authorId, authorName, commentIsInternal);
     setCommentText("");
     setCommentIsInternal(false);

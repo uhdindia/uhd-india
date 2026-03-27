@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminAuth, getAdminDb } from "@/lib/firebaseAdmin";
-import { FieldValue } from "firebase-admin/firestore";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 export async function POST(req: NextRequest) {
   try {
@@ -10,53 +9,43 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
-    const auth = getAdminAuth();
-    const db   = getAdminDb();
+    const adminClient = getSupabaseAdmin();
+
+    // Find or create Supabase Auth user
+    const { data: { users: allUsers } } = await adminClient.auth.admin.listUsers({ perPage: 1000 });
+    const existing = allUsers.find((u) => u.email?.toLowerCase() === clientEmail.toLowerCase());
 
     let uid: string;
     let isNew = false;
     let tempPassword: string | null = null;
 
-    // 1. Try to get existing user, create if not found
-    try {
-      const existing = await auth.getUserByEmail(clientEmail);
-      uid = existing.uid;
-      // Send password reset link so they can log in
-      await auth.generatePasswordResetLink(clientEmail);
-    } catch {
-      // User does not exist — create with a random temp password
+    if (existing) {
+      uid = existing.id;
+      // User exists — they can use password reset
+    } else {
       tempPassword = Math.random().toString(36).slice(-8) + "X1!";
-      const newUser = await auth.createUser({
+      const { data: newUser, error: createError } = await adminClient.auth.admin.createUser({
         email: clientEmail,
-        displayName: clientName || clientEmail,
         password: tempPassword,
-        emailVerified: false,
+        email_confirm: false,
+        user_metadata: { full_name: clientName || clientEmail },
       });
-      uid = newUser.uid;
+      if (createError) throw createError;
+      uid = newUser.user.id;
       isNew = true;
+
+      // Insert into users + customers tables
+      const now = new Date().toISOString();
+      await adminClient.from("users").upsert({ id: uid, email: clientEmail, name: clientName || clientEmail, role: "customer" });
+      await adminClient.from("customers").upsert({ id: uid, email: clientEmail, display_name: clientName || clientEmail, last_login: now });
     }
 
-    // 2. Create/update clientAccounts doc
-    await db
-      .collection(`tenants/${tenantId}/clientAccounts`)
-      .doc(uid)
-      .set({
-        email: clientEmail,
-        name: clientName || clientEmail,
-        projectId,
-        tenantId,
-        isActive: true,
-        createdAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-
-    // 3. Update project with clientAccessEmail
-    await db
-      .collection(`tenants/${tenantId}/projects`)
-      .doc(projectId)
-      .update({
-        clientAccessEmail: clientEmail,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+    // Update project with client_access_email
+    await adminClient
+      .from("projects")
+      .update({ client_email: clientEmail, updated_at: new Date().toISOString() })
+      .eq("id", projectId)
+      .eq("tenant_id", tenantId);
 
     return NextResponse.json({ success: true, uid, isNew, tempPassword });
   } catch (err) {

@@ -27,7 +27,7 @@ import {
 import { useTenantAuth } from "@/hooks/useTenantAuth";
 import { useTeam, type TeamMember } from "@/hooks/useTeam";
 import { useLeads } from "@/hooks/useLeads";
-import { getFirebaseAuth } from "@/lib/firebase";
+import { getSupabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 import {
   Plus,
@@ -1032,7 +1032,8 @@ export default function EmployeesPage() {
     if (!accessMember || password.length < 6 || password !== confirmPwd) return;
     setAccessSaving(true);
     try {
-      const idToken = await getFirebaseAuth().currentUser?.getIdToken();
+      const { data: { session } } = await getSupabase().auth.getSession();
+      const idToken = session?.access_token;
       const res = await fetch("/api/auth/set-employee-password", {
         method: "POST",
         headers: {

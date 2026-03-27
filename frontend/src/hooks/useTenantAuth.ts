@@ -1,25 +1,52 @@
 "use client";
 
 import { useAuth } from "./useAuth";
-import type { Tenant } from "./useAuth";
+import { COMPANY_ID, COMPANY_NAME, COMPANY_SLUG } from "@/lib/constants";
 
-// Re-export Tenant for backward compatibility
-export type { Tenant };
+export interface Tenant {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  slug: string;
+  status: "active";
+  createdAt: string;
+  subscription: "pro";
+  settings?: Record<string, any>;
+}
 
 /**
- * Legacy wrapper — delegates to unified useAuth.
- * All 13 consumer files destructure: tenant, user, loading, error, login, logout, isAuthenticated.
+ * Compatibility shim — delegates to unified useAuth.
+ * Returns a synthetic single-company tenant so all dashboard consumers
+ * continue to work without modification.
  */
 export function useTenantAuth() {
   const auth = useAuth();
 
+  const isStaff =
+    auth.role === "admin" ||
+    auth.role === "sales" ||
+    auth.role === "designer";
+
+  const tenant: Tenant | null = isStaff && auth.user
+    ? {
+        id: COMPANY_ID,
+        name: COMPANY_NAME,
+        email: auth.user.email ?? "",
+        slug: COMPANY_SLUG,
+        status: "active",
+        createdAt: "",
+        subscription: "pro",
+      }
+    : null;
+
   return {
-    tenant: auth.tenant,
+    tenant,
     user: auth.user,
     loading: auth.loading,
     error: auth.error,
     login: auth.loginTenant,
     logout: auth.logout,
-    isAuthenticated: !!auth.user && !!auth.tenant && auth.tenant.status === "active",
+    isAuthenticated: isStaff && !!auth.user,
   };
 }

@@ -24,26 +24,22 @@ export interface EstimateDraft {
     bedrooms: BedroomConfig[];
     bathrooms: BathroomConfig[];
     cabins: BedroomConfig[];
-    tenantId: string;       // Firestore document ID of the tenant
-    tenantSlug: string;     // URL slug (storeId)
     savedAt: number;        // Date.now() timestamp
 }
 
-function getKey(tenantSlug: string) {
-    return `estimate_draft_${tenantSlug}`;
-}
+const DRAFT_KEY = "estimate_draft";
 
-export function saveEstimateDraft(tenantSlug: string, draft: EstimateDraft): void {
+export function saveEstimateDraft(draft: EstimateDraft): void {
     try {
-        localStorage.setItem(getKey(tenantSlug), JSON.stringify(draft));
+        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
     } catch (e) {
         console.error("Failed to save estimate draft:", e);
     }
 }
 
-export function getEstimateDraft(tenantSlug: string): EstimateDraft | null {
+export function getEstimateDraft(): EstimateDraft | null {
     try {
-        const raw = localStorage.getItem(getKey(tenantSlug));
+        const raw = localStorage.getItem(DRAFT_KEY);
         if (!raw) return null;
         return JSON.parse(raw) as EstimateDraft;
     } catch (e) {
@@ -52,9 +48,9 @@ export function getEstimateDraft(tenantSlug: string): EstimateDraft | null {
     }
 }
 
-export function clearEstimateDraft(tenantSlug: string): void {
+export function clearEstimateDraft(): void {
     try {
-        localStorage.removeItem(getKey(tenantSlug));
+        localStorage.removeItem(DRAFT_KEY);
     } catch (e) {
         console.error("Failed to clear estimate draft:", e);
     }

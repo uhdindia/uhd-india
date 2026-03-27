@@ -2,9 +2,7 @@
 
 import { useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import { type User } from "firebase/auth";
-import { doc, getDoc, getDocs, collection, query, where } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 import { can as canCheck, PermissionAction } from "@/lib/permissions";
 import { useAuth } from "./useAuth";
 
@@ -15,7 +13,7 @@ export interface CurrentUser {
   tenantId: string | null;
   roles: string[];
   employeeId: string | null;
-  firebaseUser: User | null;
+  user: ReturnType<typeof useAuth>["user"];
   loading: boolean;
   can: (action: PermissionAction) => boolean;
 }
@@ -27,53 +25,55 @@ interface ResolvedUser {
   employeeId: string | null;
 }
 
-async function resolveUserFromDb(user: User): Promise<ResolvedUser> {
-  const db = getDb();
+async function resolveUserFromDb(userId: string): Promise<ResolvedUser> {
+  const supabase = getSupabase();
 
-  const userDoc = await getDoc(doc(db, "users", user.uid));
-  const userData = userDoc.exists() ? userDoc.data() : null;
+  const { data: userData } = await supabase
+    .from("users")
+    .select("role,tenant_id")
+    .eq("id", userId)
+    .single();
 
-  if (userData?.role === "superadmin") {
+  if (!userData) return { userType: null, tenantId: null, roles: [], employeeId: null };
+
+  if (userData.role === "superadmin") {
     return { userType: "superadmin", tenantId: null, roles: ["owner"], employeeId: null };
   }
 
-  if (userData?.role === "admin") {
-    const tid = userData.tenantId || userData.tenant_id || null;
-    return { userType: "owner", tenantId: tid, roles: ["owner"], employeeId: null };
+  if (userData.role === "admin") {
+    return { userType: "owner", tenantId: userData.tenant_id, roles: ["owner"], employeeId: null };
   }
 
-  // Check employees — search all tenants for this user as employee
-  // First check if user doc has tenantId
-  const tid = userData?.tenantId || userData?.tenant_id;
+  const tid = userData.tenant_id;
   if (tid) {
-    const empDoc = await getDoc(doc(db, "tenants", tid, "employees", user.uid));
-    if (empDoc.exists()) {
-      const empData = empDoc.data();
-      if (empData.isActive !== false) {
-        const empRoles =
-          empData.roles && empData.roles.length > 0
-            ? empData.roles
-            : [empData.role || "designer"];
-        return {
-          userType: "employee",
-          tenantId: tid,
-          roles: Array.isArray(empRoles) ? empRoles : [empRoles],
-          employeeId: empDoc.id,
-        };
-      }
+    const { data: emp } = await supabase
+      .from("employees")
+      .select("id,roles,role")
+      .eq("auth_uid", userId)
+      .eq("tenant_id", tid)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (emp) {
+      return {
+        userType: "employee",
+        tenantId: tid,
+        roles: emp.roles?.length ? emp.roles : [emp.role || "designer"],
+        employeeId: emp.id,
+      };
     }
   }
 
-  return { userType: null, tenantId: userData?.tenantId || userData?.tenant_id || null, roles: [], employeeId: null };
+  return { userType: null, tenantId: tid || null, roles: [], employeeId: null };
 }
 
 export function useCurrentUser(): CurrentUser {
-  const { user: firebaseUser, loading: authLoading } = useAuth();
+  const { user, loading: authLoading } = useAuth();
 
   const { data: resolved, isLoading } = useQuery<ResolvedUser>({
-    queryKey: ["current-user", firebaseUser?.uid],
-    queryFn: () => resolveUserFromDb(firebaseUser!),
-    enabled: !!firebaseUser?.uid,
+    queryKey: ["current-user", user?.id],
+    queryFn: () => resolveUserFromDb(user!.id),
+    enabled: !!user?.id,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -95,7 +95,7 @@ export function useCurrentUser(): CurrentUser {
     tenantId,
     roles,
     employeeId,
-    firebaseUser,
+    user,
     loading: authLoading || isLoading,
     can,
   };

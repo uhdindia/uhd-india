@@ -64,6 +64,7 @@ const BLANK_FORM: VendorInput = {
   category: "Other",
   phone: "",
   email: "",
+  status: "active",
   gstNumber: "",
   address: "",
   creditDays: 30,
@@ -136,9 +137,10 @@ export default function VendorsPage() {
       category: v.category,
       phone: v.phone,
       email: v.email,
+      status: v.status,
       gstNumber: v.gstNumber ?? "",
       address: v.address ?? "",
-      creditDays: v.creditDays,
+      creditDays: v.creditDays ?? 30,
     });
     setModalOpen(true);
   }
@@ -190,8 +192,8 @@ export default function VendorsPage() {
   }
 
   // Stats bar
-  const totalBilled = vendors.reduce((s, v) => s + v.totalBilled, 0);
-  const totalPaid   = vendors.reduce((s, v) => s + v.totalPaid, 0);
+  const totalBilled = vendors.reduce((s, v) => s + (v.totalBilled ?? 0), 0);
+  const totalPaid   = vendors.reduce((s, v) => s + (v.totalPaid ?? 0), 0);
   const outstanding = totalBilled - totalPaid;
 
   return (
@@ -260,7 +262,7 @@ export default function VendorsPage() {
         {filtered.map(vendor => {
           const expanded = expandedId === vendor.id;
           const bills = getBillsForVendor(vendor);
-          const vOutstanding = vendor.totalBilled - vendor.totalPaid;
+          const vOutstanding = (vendor.totalBilled ?? 0) - (vendor.totalPaid ?? 0);
 
           return (
             <div key={vendor.id} className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
@@ -294,11 +296,11 @@ export default function VendorsPage() {
                 <div className="hidden sm:flex items-center gap-6 shrink-0 text-right">
                   <div>
                     <p className="text-[9px] font-bold text-gray-400 uppercase tracking-widest">Billed</p>
-                    <p className="text-sm font-bold text-gray-900 tabular-nums">{formatCurrency(vendor.totalBilled)}</p>
+                    <p className="text-sm font-bold text-gray-900 tabular-nums">{formatCurrency(vendor.totalBilled ?? 0)}</p>
                   </div>
                   <div>
                     <p className="text-[9px] font-bold text-gray-400 uppercase tracking-widest">Paid</p>
-                    <p className="text-sm font-bold text-emerald-700 tabular-nums">{formatCurrency(vendor.totalPaid)}</p>
+                    <p className="text-sm font-bold text-emerald-700 tabular-nums">{formatCurrency(vendor.totalPaid ?? 0)}</p>
                   </div>
                   <div>
                     <p className="text-[9px] font-bold text-gray-400 uppercase tracking-widest">Due</p>

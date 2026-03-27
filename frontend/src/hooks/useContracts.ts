@@ -1,18 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  doc,
-  query,
-  orderBy,
-  updateDoc,
-  serverTimestamp,
-  limit as firestoreLimit,
-} from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 import {
   createContract as svcCreate,
   updateContract as svcUpdate,
@@ -35,60 +25,93 @@ import type {
   ContractType,
 } from "@/types/contracts";
 
+// ---------------------------------------------------------------------------
+// Row → Contract mapper
+// ---------------------------------------------------------------------------
+
+function mapRow(row: any): Contract {
+  let clauses: ContractClause[] = [];
+  let extras: Record<string, any> = {};
+  try {
+    const parsed = JSON.parse(row.content || "[]");
+    if (Array.isArray(parsed)) {
+      clauses = parsed;
+    } else if (parsed && typeof parsed === "object") {
+      clauses = parsed.clauses || [];
+      extras = parsed;
+    }
+  } catch { /* ignore */ }
+
+  return {
+    id: row.id,
+    tenantId: row.tenant_id ?? "",
+    contractNumber: row.contract_number ?? `CNT-${row.id?.slice(0, 8)}`,
+    type: row.type ?? extras.type ?? "client",
+    title: row.title ?? "",
+    status: row.status ?? "draft",
+    partyA: extras.partyA ?? { name: "", email: "" },
+    partyB: extras.partyB ?? { name: "", email: "" },
+    startDate: extras.startDate ?? row.start_date ?? undefined,
+    endDate: extras.endDate ?? row.end_date ?? undefined,
+    clauses,
+    customFields: extras.customFields ?? { totalValue: row.amount ?? 0, paymentSchedule: [] },
+    signToken: row.sign_token ?? undefined,
+    signTokenExpiry: row.sign_token_expiry ?? undefined,
+    sentAt: row.sent_at ?? undefined,
+    viewedAt: row.viewed_at ?? extras.viewedAt ?? undefined,
+    signedByPartyB: !!row.signed_at,
+    partyBSignedAt: row.signed_at ?? undefined,
+    pdfUrl: row.pdf_url ?? extras.pdfUrl ?? undefined,
+    notes: extras.notes ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  } as Contract;
+}
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
 export function useContracts(tenantId: string | null) {
   const queryClient = useQueryClient();
   const qk = ["contracts", tenantId] as const;
   const tqk = ["contractTemplates", tenantId] as const;
-  const db = getDb();
 
-  // ── Real-time contracts listener ──────────────────────────────────────────
+  // ── Contracts query ──────────────────────────────────────────────────────
 
-  const contractsQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/contracts`),
-      orderBy("createdAt", "desc"),
-      firestoreLimit(200)
-    );
-  }, [db, tenantId]);
-
-  const { data: contracts = [], isLoading: loading } = useFirestoreQuery<Contract>({
+  const { data: contracts = [], isLoading: loading } = useQuery({
     queryKey: qk,
-    collectionRef: contractsQuery!,
-    mapDoc: (snap) => ({
-      id: snap.id,
-      ...(snap.data() as Omit<Contract, "id">),
-    }),
-    enabled: !!tenantId && !!contractsQuery,
+    queryFn: async (): Promise<Contract[]> => {
+      const { data, error } = await getSupabase()
+        .from("contracts")
+        .select("*")
+        .eq("tenant_id", tenantId!)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      return (data ?? []).map(mapRow);
+    },
+    enabled: !!tenantId,
+    staleTime: 30_000,
   });
 
-  // ── Real-time templates listener ──────────────────────────────────────────
+  // ── Templates query (no-op, stored locally only) ─────────────────────────
 
-  const templatesQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/contractTemplates`)
-    );
-  }, [db, tenantId]);
-
-  const { data: templates = [] } = useFirestoreQuery<ContractTemplate>({
+  const { data: templates = [] } = useQuery<ContractTemplate[]>({
     queryKey: tqk,
-    collectionRef: templatesQuery!,
-    mapDoc: (snap) => ({
-      id: snap.id,
-      ...(snap.data() as Omit<ContractTemplate, "id">),
-    }),
-    enabled: !!tenantId && !!templatesQuery,
+    queryFn: async () => [],
+    enabled: !!tenantId,
+    staleTime: Infinity,
   });
 
-  // ── Stats ─────────────────────────────────────────────────────────────────
+  // ── Stats ────────────────────────────────────────────────────────────────
 
   const stats = useMemo<ContractStats>(
     () => computeContractStats(contracts),
     [contracts]
   );
 
-  // ── Invalidation helper ───────────────────────────────────────────────────
+  // ── Invalidation ─────────────────────────────────────────────────────────
 
   const invalidate = useCallback(
     () => queryClient.invalidateQueries({ queryKey: qk }),
@@ -96,7 +119,7 @@ export function useContracts(tenantId: string | null) {
     [queryClient]
   );
 
-  // ── Mutations ─────────────────────────────────────────────────────────────
+  // ── Mutations ────────────────────────────────────────────────────────────
 
   const createContract = useCallback(
     async (data: Omit<Contract, "id" | "createdAt" | "updatedAt">) => {
@@ -157,8 +180,6 @@ export function useContracts(tenantId: string | null) {
     [tenantId, invalidate]
   );
 
-  // ── One-shot activity log fetch ───────────────────────────────────────────
-
   const fetchActivityLog = useCallback(
     async (contractId: string): Promise<ContractActivityLog[]> => {
       if (!tenantId) return [];
@@ -166,8 +187,6 @@ export function useContracts(tenantId: string | null) {
     },
     [tenantId]
   );
-
-  // ── Clause mutations ──────────────────────────────────────────────────────
 
   const updateClauses = useCallback(
     async (contractId: string, clauses: ContractClause[]) => {
@@ -181,8 +200,6 @@ export function useContracts(tenantId: string | null) {
     },
     [tenantId, invalidate]
   );
-
-  // ── Status transitions ────────────────────────────────────────────────────
 
   const activateContract = useCallback(
     async (contractId: string) => {
@@ -223,8 +240,6 @@ export function useContracts(tenantId: string | null) {
     [tenantId, invalidate]
   );
 
-  // ── Template save ─────────────────────────────────────────────────────────
-
   const saveTemplate = useCallback(
     async (type: ContractType, clauses: ContractClause[]) => {
       if (!tenantId) return;
@@ -239,22 +254,23 @@ export function useContracts(tenantId: string | null) {
     [tenantId, queryClient]
   );
 
-  // ── Auto-expiry checker (runs once per mount when contracts are loaded) ────
+  // ── Auto-expiry checker ───────────────────────────────────────────────────
 
   const ranRef = useRef(false);
   useEffect(() => {
     if (!tenantId || contracts.length === 0 || ranRef.current) return;
     ranRef.current = true;
     const now = new Date();
+    const supabase = getSupabase();
     contracts
       .filter((c) => c.status === "active" && c.endDate && new Date(c.endDate) < now)
-      .forEach((c) =>
-        updateDoc(doc(db, `tenants/${tenantId}/contracts`, c.id), {
-          status: "expired",
-          updatedAt: serverTimestamp(),
-        }).catch(console.error)
-      );
-  }, [contracts, tenantId, db]);
+      .forEach((c) => {
+        void supabase
+          .from("contracts")
+          .update({ status: "expired", updated_at: new Date().toISOString() })
+          .eq("id", c.id);
+      });
+  }, [contracts, tenantId]);
 
   return {
     contracts,

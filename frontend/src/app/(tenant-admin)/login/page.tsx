@@ -10,8 +10,7 @@ import { Label } from "@/components/ui/label";
 import { useTenantAuth } from "@/hooks/useTenantAuth";
 import { Lock, User, Briefcase } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getFirebaseAuth } from "@/lib/firebase";
-import { signInWithEmailAndPassword } from "firebase/auth";
+import { getSupabase } from "@/lib/supabase";
 
 export default function TenantLoginPage() {
     const [email, setEmail] = useState("");
@@ -52,23 +51,28 @@ export default function TenantLoginPage() {
         setEmployeeLoading(true);
         setEmployeeError("");
 
-        const auth = getFirebaseAuth();
+        const supabase = getSupabase();
         try {
-            // Step 1: Sign in with Firebase Auth to get an ID token
-            const userCredential = await signInWithEmailAndPassword(auth, email, password);
-            const idToken = await userCredential.user.getIdToken();
+            // Step 1: Sign in with Supabase Auth to get an access token
+            const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+            if (signInError || !data.session) {
+                setEmployeeError("Invalid email or password.");
+                setEmployeeLoading(false);
+                return;
+            }
 
-            // Step 2: Server-side lookup — Admin SDK bypasses Firestore security rules
+            // Step 2: Server-side employee lookup
             const res = await fetch("/api/auth/employee-login", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ idToken }),
+                body: JSON.stringify({ access_token: data.session.access_token }),
             });
 
             if (!res.ok) {
-                const data = await res.json().catch(() => ({}));
-                setEmployeeError(data.error || "Login failed. Please try again.");
-                await auth.signOut();
+                const d = await res.json().catch(() => ({}));
+                setEmployeeError(d.error || "Login failed. Please try again.");
+                await supabase.auth.signOut();
+                setEmployeeLoading(false);
                 return;
             }
 
@@ -78,16 +82,8 @@ export default function TenantLoginPage() {
 
         } catch (error: any) {
             console.error("Employee login error:", error);
-            await auth.signOut().catch(() => {});
-            if (
-                error.code === "auth/user-not-found" ||
-                error.code === "auth/wrong-password" ||
-                error.code === "auth/invalid-credential"
-            ) {
-                setEmployeeError("Invalid email or password.");
-            } else {
-                setEmployeeError("Login failed. Please try again.");
-            }
+            await supabase.auth.signOut().catch(() => {});
+            setEmployeeError("Login failed. Please try again.");
         } finally {
             setEmployeeLoading(false);
         }

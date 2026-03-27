@@ -1,10 +1,8 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import { collection, doc, getDocs, addDoc, updateDoc, deleteDoc, query, orderBy, serverTimestamp } from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 
 export interface City {
   id: string;
@@ -14,30 +12,27 @@ export interface City {
   createdAt?: any;
 }
 
-function mapDoc(d: any): City {
-  const data = d.data ? d.data() : d;
-  return {
-    id: d.id || data.id,
-    name: data.name,
-    enabled: data.isEnabled ?? data.enabled ?? true,
-    tier: data.tier ?? undefined,
-    createdAt: data.createdAt,
-  };
-}
-
 export function useCities(tenantId: string | null) {
   const [saving, setSaving] = useState(false);
   const queryClient = useQueryClient();
   const qk = ["cities", tenantId] as const;
-  const db = getDb();
 
-  const { data: cities = [], isLoading: loading } = useFirestoreQuery<City>({
+  const { data: cities = [], isLoading: loading } = useQuery({
     queryKey: qk,
-    collectionRef: query(
-      collection(db, `tenants/${tenantId}/cities`),
-      orderBy("name", "asc")
-    ),
-    mapDoc: (snap) => mapDoc(snap),
+    queryFn: async () => {
+      const { data } = await getSupabase()
+        .from("cities")
+        .select("id,name,is_enabled,tier,created_at")
+        .eq("tenant_id", tenantId!)
+        .order("name");
+      return (data || []).map((r: any): City => ({
+        id: r.id,
+        name: r.name,
+        enabled: r.is_enabled ?? true,
+        tier: r.tier ?? undefined,
+        createdAt: r.created_at,
+      }));
+    },
     enabled: !!tenantId,
   });
 
@@ -47,11 +42,10 @@ export function useCities(tenantId: string | null) {
     if (!tenantId) return false;
     setSaving(true);
     try {
-      await addDoc(collection(db, `tenants/${tenantId}/cities`), {
-        name,
-        isEnabled: true,
-        createdAt: serverTimestamp(),
-      });
+      const { error } = await getSupabase()
+        .from("cities")
+        .insert({ tenant_id: tenantId, name, is_enabled: true });
+      if (error) throw error;
       invalidate();
       return true;
     } catch (error) {
@@ -60,7 +54,7 @@ export function useCities(tenantId: string | null) {
     } finally {
       setSaving(false);
     }
-  }, [tenantId, db, invalidate]);
+  }, [tenantId, invalidate]);
 
   const updateCity = useCallback(async (id: string, updates: Partial<City>): Promise<boolean> => {
     if (!tenantId) return false;
@@ -68,9 +62,10 @@ export function useCities(tenantId: string | null) {
     try {
       const dbUpdates: Record<string, any> = {};
       if (updates.name !== undefined) dbUpdates.name = updates.name;
-      if (updates.enabled !== undefined) dbUpdates.isEnabled = updates.enabled;
+      if (updates.enabled !== undefined) dbUpdates.is_enabled = updates.enabled;
       if (updates.tier !== undefined) dbUpdates.tier = updates.tier;
-      await updateDoc(doc(db, `tenants/${tenantId}/cities`, id), dbUpdates);
+      const { error } = await getSupabase().from("cities").update(dbUpdates).eq("id", id).eq("tenant_id", tenantId);
+      if (error) throw error;
       invalidate();
       return true;
     } catch (error) {
@@ -79,13 +74,14 @@ export function useCities(tenantId: string | null) {
     } finally {
       setSaving(false);
     }
-  }, [tenantId, db, invalidate]);
+  }, [tenantId, invalidate]);
 
   const deleteCity = useCallback(async (id: string): Promise<boolean> => {
     if (!tenantId) return false;
     setSaving(true);
     try {
-      await deleteDoc(doc(db, `tenants/${tenantId}/cities`, id));
+      const { error } = await getSupabase().from("cities").delete().eq("id", id).eq("tenant_id", tenantId);
+      if (error) throw error;
       invalidate();
       return true;
     } catch (error) {
@@ -94,7 +90,7 @@ export function useCities(tenantId: string | null) {
     } finally {
       setSaving(false);
     }
-  }, [tenantId, db, invalidate]);
+  }, [tenantId, invalidate]);
 
   const toggleCity = useCallback(async (id: string, currentStatus: boolean): Promise<boolean> => {
     return updateCity(id, { enabled: !currentStatus });

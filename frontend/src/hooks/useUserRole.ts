@@ -1,10 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getFirebaseAuth, getDb } from "@/lib/firebase";
-import { onAuthStateChanged, type User } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
+import { useAuth } from "./useAuth";
 
 export interface UserRoleData {
   uid: string;
@@ -16,34 +14,28 @@ export interface UserRoleData {
 }
 
 export function useUserRole() {
-  const [user, setUser] = useState<User | null>(null);
-
-  useEffect(() => {
-    const auth = getFirebaseAuth();
-    const unsubscribe = onAuthStateChanged(auth, (u) => {
-      setUser(u ?? null);
-    });
-    return () => unsubscribe();
-  }, []);
+  const { user, loading: authLoading } = useAuth();
 
   const { data: roleData = null, isLoading } = useQuery<UserRoleData | null>({
-    queryKey: ["user-role", user?.uid],
+    queryKey: ["user-role", user?.id],
     queryFn: async () => {
-      const db = getDb();
-      const userDoc = await getDoc(doc(db, "users", user!.uid));
-      if (!userDoc.exists()) return null;
-      const data = userDoc.data();
+      const { data } = await getSupabase()
+        .from("users")
+        .select("id,email,role,tenant_id,name,phone")
+        .eq("id", user!.id)
+        .single();
+      if (!data) return null;
       return {
-        uid: userDoc.id,
+        uid: data.id,
         email: data.email,
         role: data.role,
-        tenantId: data.tenantId || data.tenant_id,
+        tenantId: data.tenant_id,
         name: data.name,
         phone: data.phone,
       };
     },
-    enabled: !!user?.uid,
+    enabled: !!user?.id,
   });
 
-  return { user, roleData, loading: !user ? true : isLoading };
+  return { user, roleData, loading: authLoading || isLoading };
 }

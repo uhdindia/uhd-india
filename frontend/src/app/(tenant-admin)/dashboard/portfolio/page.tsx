@@ -21,7 +21,7 @@ import { useToast } from "@/hooks/use-toast";
 
 export default function PortfolioPage() {
     const { tenant } = useTenantAuth();
-    const { projects, loading, addProject, deleteProject } = usePortfolio(tenant?.id || null);
+    const { projects, loading, addItem, deleteItem } = usePortfolio(tenant?.id || null);
     const { toast } = useToast();
 
     const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
@@ -88,13 +88,15 @@ export default function PortfolioPage() {
             }
 
             // Add Project to Firestore
-            await addProject({
+            await addItem({
                 title: formData.title.trim(),
                 category: formData.category || "General",
                 location: formData.location || "",
                 completionDate: formData.completionDate || new Date().getFullYear().toString(),
                 description: formData.description || "",
-                images: imageUrl ? [imageUrl] : [],
+                afterImageUrl: imageUrl || undefined,
+                showOnHomepage: false,
+                sortOrder: 0,
             });
 
             toast({ title: "Success", description: "Project added to portfolio" });
@@ -115,7 +117,7 @@ export default function PortfolioPage() {
     const handleDelete = async (id: string) => {
         if (confirm("Are you sure you want to delete this project?")) {
             try {
-                await deleteProject(id);
+                await deleteItem(id);
                 toast({ title: "Project deleted" });
             } catch {
                 toast({ title: "Error", description: "Failed to delete project", variant: "destructive" });
@@ -287,9 +289,9 @@ export default function PortfolioPage() {
                 {projects.map((project) => (
                     <Card key={project.id} className="group overflow-hidden border-none shadow-sm bg-white">
                         <div className="relative aspect-[4/3] bg-gray-100 flex items-center justify-center overflow-hidden">
-                            {project.images?.[0] ? (
+                            {(project.afterImageUrl || project.beforeImageUrl) ? (
                                 <img
-                                    src={project.images[0]}
+                                    src={(project.afterImageUrl || project.beforeImageUrl)!}
                                     alt={project.title}
                                     className="w-full h-full object-cover transition-transform group-hover:scale-105"
                                 />

@@ -9,14 +9,14 @@ import { useAuth } from "@/hooks/useAuth";
  * Used by the tenant dashboard layout.
  */
 export function DashboardGuard({ children }: { children: React.ReactNode }) {
-  const { loading, role, tenant } = useAuth();
+  const { loading, role } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (!loading && (role !== "admin" || !tenant)) {
+    if (!loading && role !== "admin" && role !== "superadmin") {
       router.push("/login");
     }
-  }, [loading, role, tenant, router]);
+  }, [loading, role, router]);
 
   if (loading) {
     return (
@@ -26,7 +26,7 @@ export function DashboardGuard({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (role !== "admin" || !tenant) return null;
+  if (role !== "admin" && role !== "superadmin") return null;
 
   return <>{children}</>;
 }

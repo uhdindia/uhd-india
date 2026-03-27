@@ -1,16 +1,11 @@
 "use client";
 
 import { useMemo } from "react";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  doc,
-  query,
-  orderBy,
-  limit as firestoreLimit,
-} from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
-import { useFirestoreDoc } from "@/lib/firestoreQuery";
+import { useQuery } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
+
+// Supabase migration: estimates in public.estimates table
+// tenantId param kept for backward compat but ignored internally
 
 export interface RecentOrder {
   id: string;
@@ -42,98 +37,33 @@ export interface TenantDashboardStats {
   loading: boolean;
 }
 
-const EMPTY: TenantDashboardStats = {
-  revenue: { total: 0, thisMonth: 0, lastMonth: 0, growth: 0 },
-  subscription: { plan: "free", status: "active" },
-  estimatesCount: 0,
-  ordersCount: 0,
-  pendingApprovalsCount: 0,
-  todayEstimatesCount: 0,
-  rejectedThisWeekCount: 0,
-  recentOrders: [],
-  loading: true,
-};
-
-interface EstimateRow {
-  id: string;
-  status: string;
-  totalAmount?: number;
-  customerInfo?: { name?: string; phone?: string; email?: string };
-  carpetArea?: number;
-  bedrooms?: number;
-  materialGrade?: string;
-  finishType?: string;
-  pdfUrl?: string;
-  createdAt?: string;
-}
-
-function mapDocToEstimate(snap: any): EstimateRow {
-  const data = snap.data() || {};
-  return {
-    id: snap.id,
-    status: data.status || "pending",
-    totalAmount: data.totalAmount ?? data.total_amount,
-    customerInfo: data.customerInfo ?? data.customer_info,
-    carpetArea: data.carpetArea ?? data.carpet_area,
-    bedrooms: data.bedrooms,
-    materialGrade: data.materialGrade ?? data.material_grade,
-    finishType: data.finishType ?? data.finish_type,
-    pdfUrl: data.pdfUrl ?? data.pdf_url,
-    createdAt: data.createdAt ?? data.created_at,
-  };
-}
-
-interface TenantInfo {
-  subscription: string;
-  subscriptionStatus: string;
-}
-
-function mapDocToTenantInfo(snap: any): TenantInfo | null {
-  if (!snap.exists()) return null;
-  const data = snap.data() || {};
-  return {
-    subscription: data.subscription || data.subscriptionPlan || "free",
-    subscriptionStatus: data.subscriptionStatus || "active",
-  };
-}
-
-export function useTenantDashboard(tenantId: string | null) {
-  const db = getDb();
-
-  // Fetch tenant info
-  const tenantDocRef = useMemo(
-    () => (tenantId ? doc(db, "tenants", tenantId) : null),
-    [db, tenantId]
-  );
-
-  const { data: tenantInfo } = useFirestoreDoc<TenantInfo>({
-    queryKey: ["tenant-dashboard-tenant", tenantId],
-    docRef: tenantDocRef!,
-    mapDoc: mapDocToTenantInfo,
-    enabled: !!tenantId && !!tenantDocRef,
+export function useTenantDashboard(tenantId?: string | null) {
+  const { data: estimates = [], isLoading } = useQuery({
+    queryKey: ["tenant-dashboard-estimates"],
+    queryFn: async () => {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from("estimates")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(50);
+      return (data ?? []).map((row: any) => ({
+        id: row.id,
+        status: row.status || "pending",
+        totalAmount: row.total_amount,
+        customerInfo: row.configuration?.customerInfo ?? null,
+        carpetArea: row.carpet_area,
+        bedrooms: row.bedroom_count,
+        materialGrade: null,
+        finishType: null,
+        pdfUrl: null,
+        createdAt: row.created_at,
+      }));
+    },
+    staleTime: 60000,
   });
 
-  // Fetch estimates (subcollection under the tenant)
-  const estimatesQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/estimates`),
-      orderBy("createdAt", "desc"),
-      firestoreLimit(50)
-    );
-  }, [db, tenantId]);
-
-  const { data: estimates = [], isLoading } = useFirestoreQuery<EstimateRow>({
-    queryKey: ["tenant-dashboard-estimates", tenantId],
-    collectionRef: estimatesQuery!,
-    mapDoc: mapDocToEstimate,
-    enabled: !!tenantId && !!estimatesQuery,
-  });
-
-  // Derive all stats from the fetched data
   const dashboardStats = useMemo<TenantDashboardStats>(() => {
-    if (!tenantId) return { ...EMPTY, loading: isLoading };
-
     const allOrders: RecentOrder[] = estimates.map((row) => ({
       id: row.id,
       estimateId: row.id,
@@ -158,10 +88,7 @@ export function useTenantDashboard(tenantId: string | null) {
 
     return {
       revenue: { total: 0, thisMonth: 0, lastMonth: 0, growth: 0 },
-      subscription: {
-        plan: tenantInfo?.subscription || "free",
-        status: tenantInfo?.subscriptionStatus || "active",
-      },
+      subscription: { plan: "active", status: "active" },
       estimatesCount: estimates.length,
       ordersCount: estimates.length,
       pendingApprovalsCount: allOrders.filter((o) => o.status === "pending").length,
@@ -177,7 +104,7 @@ export function useTenantDashboard(tenantId: string | null) {
       recentOrders: allOrders.slice(0, 5),
       loading: false,
     };
-  }, [tenantId, estimates, tenantInfo, isLoading]);
+  }, [estimates]);
 
-  return dashboardStats;
+  return { ...dashboardStats, loading: isLoading };
 }

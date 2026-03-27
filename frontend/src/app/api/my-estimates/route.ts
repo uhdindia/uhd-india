@@ -1,94 +1,101 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminDb } from "@/lib/firebaseAdmin";
-import { verifyAuth } from "@/lib/firestoreServer";
+import { getSupabaseAdmin } from "@/lib/supabase";
+import { verifyAuth } from "@/lib/supabaseServer";
 
 /**
  * GET /api/my-estimates?tenantId=xxx
- * Returns all estimates for the authenticated customer, enriched with task attachments
- * (drawings) from linked project tasks.
- * Email is derived from the verified Firebase ID token — caller cannot spoof it.
+ * Returns all estimates for the authenticated customer.
  */
 export async function GET(req: NextRequest) {
-    const tenantId = req.nextUrl.searchParams.get("tenantId");
-    if (!tenantId) {
-        return NextResponse.json({ error: "tenantId is required" }, { status: 400 });
-    }
+  const tenantId = req.nextUrl.searchParams.get("tenantId");
+  if (!tenantId) {
+    return NextResponse.json({ error: "tenantId is required" }, { status: 400 });
+  }
 
-    // Verify caller identity — reject unauthenticated/tampered requests
-    const { user, response: authError } = await verifyAuth(req);
-    if (authError) return authError;
-    const email = user!.email?.toLowerCase();
-    if (!email) {
-        return NextResponse.json({ error: "Token missing email claim" }, { status: 401 });
-    }
+  const { user, response: authError } = await verifyAuth(req);
+  if (authError) return authError;
 
-    try {
-        const db = getAdminDb();
-        const snapshot = await db
-            .collection(`tenants/${tenantId}/estimates`)
-            .where("customerEmail", "==", email)
-            .orderBy("created_at", "desc")
-            .get();
+  const email = user!.email?.toLowerCase();
+  if (!email) {
+    return NextResponse.json({ error: "Token missing email claim" }, { status: 401 });
+  }
 
-        const estimates = await Promise.all(
-            snapshot.docs.map(async (doc) => {
-                const d = doc.data();
-                const ci = d.customer_info ?? {};
-                const ps = d.project_summary ?? {};
+  try {
+    const supabase = getSupabaseAdmin();
 
-                const estimateFields = {
-                    id: doc.id,
-                    customerEmail: ci.email ?? "",
-                    customerName: ci.name ?? "",
-                    customerPhone: ci.phone ?? "",
-                    customerCity: ci.city ?? "",
-                    segment: ps.segment ?? d.segment ?? "",
-                    plan: ps.plan ?? d.plan ?? "",
-                    carpetArea: ps.carpetArea ?? d.carpetArea ?? 0,
-                    totalAmount: d.total_amount ?? d.totalAmount ?? 0,
-                    estimatedAmount: d.total_amount ?? d.totalAmount ?? 0,
-                    status: d.status ?? "pending",
-                    createdAt: d.created_at ?? d.createdAt ?? null,
-                    tenantId: d.tenant_id ?? tenantId,
-                    pdfUrl: d.pdfUrl ?? null,
-                    costSummary: ps.costSummary ?? null,
-                    timeline: d.timeline ?? [],
-                    projectId: d.projectId ?? null,
-                };
+    // Fetch estimates where customer email matches
+    const { data: estimates, error } = await supabase
+      .from("estimates")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false });
 
-                // Enrich with task attachments (drawings) from the linked project
-                const projectId: string | null = d.projectId ?? null;
-                let attachments: Array<{ name: string; url: string; taskName: string }> = [];
+    if (error) throw error;
 
-                if (projectId) {
-                    try {
-                        const tasksSnap = await db
-                            .collection(`tenants/${tenantId}/projects/${projectId}/tasks`)
-                            .limit(50)
-                            .get();
-                        await Promise.all(
-                            tasksSnap.docs.map(async (taskDoc) => {
-                                const taskName = taskDoc.data().name ?? "";
-                                const attSnap = await db
-                                    .collection(`tenants/${tenantId}/projects/${projectId}/tasks/${taskDoc.id}/attachments`)
-                                    .limit(10)
-                                    .get();
-                                attSnap.docs.forEach((a) => {
-                                    const ad = a.data();
-                                    attachments.push({ name: ad.name ?? "", url: ad.url ?? "", taskName });
-                                });
-                            })
-                        );
-                    } catch { /* non-fatal — attachments may not exist for all projects */ }
-                }
+    // Filter by customer email (stored in customer_info JSONB)
+    const filtered = (estimates || []).filter((e: any) => {
+      const ci = e.customer_info || {};
+      return (ci.email || "").toLowerCase() === email;
+    });
 
-                return { ...estimateFields, attachments };
-            })
-        );
+    const result = await Promise.all(
+      filtered.map(async (e: any) => {
+        const ci = e.customer_info ?? {};
+        const ps = e.project_summary ?? {};
 
-        return NextResponse.json({ estimates });
-    } catch (err: any) {
-        console.error("my-estimates error:", err);
-        return NextResponse.json({ error: err.message || "Failed to fetch estimates" }, { status: 500 });
-    }
+        const estimateFields = {
+          id: e.id,
+          customerEmail: ci.email ?? "",
+          customerName: ci.name ?? "",
+          customerPhone: ci.phone ?? "",
+          customerCity: ci.city ?? "",
+          segment: ps.segment ?? e.segment ?? "",
+          plan: ps.plan ?? e.plan ?? "",
+          carpetArea: ps.carpetArea ?? e.carpet_area ?? 0,
+          totalAmount: e.total_amount ?? 0,
+          estimatedAmount: e.total_amount ?? 0,
+          status: e.status ?? "pending",
+          createdAt: e.created_at ?? null,
+          tenantId: e.tenant_id ?? tenantId,
+          pdfUrl: e.pdf_url ?? null,
+          costSummary: ps.costSummary ?? null,
+          timeline: e.timeline ?? [],
+          projectId: e.project_id ?? null,
+        };
+
+        // Fetch task attachments from linked project
+        let attachments: Array<{ name: string; url: string; taskName: string }> = [];
+        if (e.project_id) {
+          try {
+            const { data: tasks } = await supabase
+              .from("project_tasks")
+              .select("id,name")
+              .eq("project_id", e.project_id)
+              .limit(50);
+
+            if (tasks?.length) {
+              const taskIds = tasks.map((t: any) => t.id);
+              const taskNameMap = new Map(tasks.map((t: any) => [t.id, t.name]));
+              const { data: attData } = await supabase
+                .from("task_attachments")
+                .select("task_id,name,url")
+                .in("task_id", taskIds)
+                .limit(100);
+
+              (attData || []).forEach((a: any) => {
+                attachments.push({ name: a.name ?? "", url: a.url ?? "", taskName: taskNameMap.get(a.task_id) ?? "" });
+              });
+            }
+          } catch { /* non-fatal */ }
+        }
+
+        return { ...estimateFields, attachments };
+      })
+    );
+
+    return NextResponse.json({ estimates: result });
+  } catch (err: any) {
+    console.error("my-estimates error:", err);
+    return NextResponse.json({ error: err.message || "Failed to fetch estimates" }, { status: 500 });
+  }
 }

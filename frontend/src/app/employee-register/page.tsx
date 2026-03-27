@@ -8,8 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Briefcase, User, Search, CheckCircle2 } from "lucide-react";
-import { getDb } from "@/lib/firebase";
-import { collection, query, where, getDocs, limit } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 
 interface TenantInfo {
@@ -48,18 +47,18 @@ export default function EmployeeRegisterPage() {
         setFoundTenant(null);
 
         try {
-            const db = getDb();
-            const tenantsRef = collection(db, "tenants");
-            const tenantQuery = query(tenantsRef, where("email", "==", designerEmail), limit(1));
-            const tenantSnap = await getDocs(tenantQuery);
+            const { data, error } = await getSupabase()
+                .from("tenants")
+                .select("id,name,email")
+                .eq("email", designerEmail)
+                .maybeSingle();
 
-            if (tenantSnap.empty) {
+            if (error) throw error;
+            if (!data) {
                 setSearchError("No designer found with this email.");
             } else {
-                const tenantDoc = tenantSnap.docs[0];
-                const data = tenantDoc.data();
                 setFoundTenant({
-                    id: tenantDoc.id,
+                    id: data.id,
                     name: data.name,
                     ownerName: data.name,
                     email: data.email,

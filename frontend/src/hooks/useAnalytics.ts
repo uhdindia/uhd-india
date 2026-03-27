@@ -2,8 +2,7 @@
 
 import { useMemo, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import { collection, getDocs, query, where, orderBy, limit as firestoreLimit } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 import { DateRange, groupByTimeBucket, groupByMonth } from "@/lib/analyticsHelpers";
 import { computeAgingBucket } from "@/lib/services/invoiceService";
 
@@ -149,51 +148,23 @@ export function useAnalytics(
   const { data, isLoading: loading, error: queryError } = useQuery<AnalyticsRawData>({
     queryKey: qk,
     queryFn: async () => {
-      const db = getDb();
+      const supabase = getSupabase();
       const startIso = dateRange.start.toISOString();
       const endIso = dateRange.end.toISOString();
 
-      // Fetch collections with date filters pushed to Firestore — avoids full collection scans
-      const [leadsSnap, projectsSnap, invoicesSnap, vendorBillsSnap, employeesSnap] = await Promise.all([
-        getDocs(query(
-          collection(db, `tenants/${tenantId}/leads`),
-          where("createdAt", ">=", startIso),
-          where("createdAt", "<=", endIso),
-          orderBy("createdAt", "desc"),
-          firestoreLimit(2000)
-        )),
-        getDocs(query(
-          collection(db, `tenants/${tenantId}/projects`),
-          where("createdAt", ">=", startIso),
-          where("createdAt", "<=", endIso),
-          orderBy("createdAt", "desc"),
-          firestoreLimit(2000)
-        )),
-        getDocs(query(
-          collection(db, `tenants/${tenantId}/invoices`),
-          where("createdAt", ">=", startIso),
-          where("createdAt", "<=", endIso),
-          orderBy("createdAt", "desc"),
-          firestoreLimit(2000)
-        )),
-        getDocs(query(
-          collection(db, `tenants/${tenantId}/vendorBills`),
-          where("createdAt", ">=", startIso),
-          where("createdAt", "<=", endIso),
-          orderBy("createdAt", "desc"),
-          firestoreLimit(2000)
-        )),
-        getDocs(query(
-          collection(db, `tenants/${tenantId}/employees`),
-          firestoreLimit(200)
-        )),
+      const [leadsRes, projectsRes, invoicesRes, vendorBillsRes, employeesRes] = await Promise.all([
+        supabase.from("leads").select("*").gte("created_at", startIso).lte("created_at", endIso).limit(2000),
+        supabase.from("projects").select("*").gte("created_at", startIso).lte("created_at", endIso).limit(2000),
+        supabase.from("invoices").select("*").gte("created_at", startIso).lte("created_at", endIso).limit(2000),
+        supabase.from("vendor_bills").select("*").gte("created_at", startIso).lte("created_at", endIso).limit(2000),
+        supabase.from("employees").select("*").limit(200),
       ]);
 
-      const leads = leadsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const projects = projectsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const invoices = invoicesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const vendorBills = vendorBillsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const rawEmployees = employeesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const leads = leadsRes.data ?? [];
+      const projects = projectsRes.data ?? [];
+      const invoices = invoicesRes.data ?? [];
+      const vendorBills = vendorBillsRes.data ?? [];
+      const rawEmployees = employeesRes.data ?? [];
 
       // -- Sales Analytics --
       const totalLeads = leads.length;
@@ -203,7 +174,7 @@ export function useAnalytics(
       const avgScore = scores.length > 0 ? scores.reduce((a: number, b: number) => a + b, 0) / scores.length : 0;
       const pipelineValue = leads
         .filter((l: any) => l.stage !== "won" && l.stage !== "lost")
-        .reduce((sum: number, l: any) => sum + (Number(l.estimatedValue) || 0), 0);
+        .reduce((sum: number, l: any) => sum + (Number(l.total_amount) || 0), 0);
 
       const temps = { hot: 0, warm: 0, cold: 0 };
       for (const l of leads) {
@@ -232,7 +203,7 @@ export function useAnalytics(
       }));
 
       const leadsOverTime = groupByTimeBucket(
-        leads.map((l: any) => ({ createdAt: l.createdAt })),
+        leads.map((l: any) => ({ createdAt: l.created_at })),
         dateRange
       );
 
@@ -253,7 +224,7 @@ export function useAnalytics(
       // -- Project Analytics --
       const activeProjects = projects.filter((p: any) => p.status === "in_progress").length;
       const completedProjects = projects.filter((p: any) => p.status === "completed").length;
-      const totalProjectValue = projects.reduce((sum: number, p: any) => sum + (Number(p.contractValue) || 0), 0);
+      const totalProjectValue = projects.reduce((sum: number, p: any) => sum + (Number(p.budget) || 0), 0);
       const progresses = projects.map((p: any) => Number(p.progress) || 0);
       const avgProgress = progresses.length > 0 ? Math.round(progresses.reduce((a, b) => a + b, 0) / progresses.length) : 0;
 
@@ -281,26 +252,26 @@ export function useAnalytics(
 
       // -- Financial Analytics --
       const totalInvoiced = invoices.reduce((sum: number, i: any) => sum + (Number(i.amount) || 0), 0);
-      const totalReceived = invoices.reduce((sum: number, i: any) => sum + (Number(i.paidAmount) || 0), 0);
+      const totalReceived = invoices.reduce((sum: number, i: any) => sum + (Number(i.paid_amount) || 0), 0);
       const outstanding = totalInvoiced - totalReceived;
       const overdueAmount = invoices
         .filter((i: any) => {
           if (i.status === "paid") return false;
-          const dueMs = toMs(i.dueDate);
+          const dueMs = toMs(i.due_date);
           return dueMs > 0 && dueMs < Date.now();
         })
-        .reduce((sum: number, i: any) => sum + ((Number(i.amount) || 0) - (Number(i.paidAmount) || 0)), 0);
+        .reduce((sum: number, i: any) => sum + ((Number(i.amount) || 0) - (Number(i.paid_amount) || 0)), 0);
 
       const totalExpenses = vendorBills.reduce((sum: number, b: any) => sum + (Number(b.amount) || 0), 0);
-      const totalPaidToVendors = vendorBills.reduce((sum: number, b: any) => sum + (Number(b.paidAmount) || 0), 0);
+      const totalPaidToVendors = vendorBills.reduce((sum: number, b: any) => sum + (Number(b.paid_amount) || 0), 0);
 
       // Aging buckets
       const receivableAging: AgingBucket = { current: 0, thirtyOne: 0, sixtyOne: 0, ninetyPlus: 0 };
       for (const inv of invoices) {
         if ((inv as any).status === "paid") continue;
-        const balance = (Number((inv as any).amount) || 0) - (Number((inv as any).paidAmount) || 0);
+        const balance = (Number((inv as any).amount) || 0) - (Number((inv as any).paid_amount) || 0);
         if (balance <= 0) continue;
-        const bucket = computeAgingBucket((inv as any).dueDate);
+        const bucket = computeAgingBucket((inv as any).due_date);
         switch (bucket) {
           case "current": receivableAging.current += balance; break;
           case "31-60": receivableAging.thirtyOne += balance; break;
@@ -312,9 +283,9 @@ export function useAnalytics(
       const payableAging: AgingBucket = { current: 0, thirtyOne: 0, sixtyOne: 0, ninetyPlus: 0 };
       for (const bill of vendorBills) {
         if ((bill as any).status === "paid") continue;
-        const balance = (Number((bill as any).amount) || 0) - (Number((bill as any).paidAmount) || 0);
+        const balance = (Number((bill as any).amount) || 0) - (Number((bill as any).paid_amount) || 0);
         if (balance <= 0) continue;
-        const bucket = computeAgingBucket((bill as any).dueDate);
+        const bucket = computeAgingBucket((bill as any).due_date);
         switch (bucket) {
           case "current": payableAging.current += balance; break;
           case "31-60": payableAging.thirtyOne += balance; break;
@@ -327,7 +298,7 @@ export function useAnalytics(
         invoices.map((i: any) => ({
           createdAt: i.createdAt,
           invoiced: Number(i.amount) || 0,
-          received: Number(i.paidAmount) || 0,
+          received: Number(i.paid_amount) || 0,
         })),
         ["invoiced", "received"]
       ) as Array<{ month: string; invoiced: number; received: number }>;
@@ -336,7 +307,7 @@ export function useAnalytics(
         vendorBills.map((b: any) => ({
           createdAt: b.createdAt,
           billed: Number(b.amount) || 0,
-          paid: Number(b.paidAmount) || 0,
+          paid: Number(b.paid_amount) || 0,
         })),
         ["billed", "paid"]
       ) as Array<{ month: string; billed: number; paid: number }>;
@@ -358,16 +329,16 @@ export function useAnalytics(
 
       // -- Employee Metrics --
       const employees: EmployeeMetrics[] = rawEmployees
-        .filter((e: any) => e.isActive !== false)
+        .filter((e: any) => e.status === "active")
         .map((emp: any) => {
           const empId = emp.id;
-          const assigned = leads.filter((l: any) => l.assignedTo === empId);
+          const assigned = leads.filter((l: any) => l.assigned_to === empId);
           const won = assigned.filter((l: any) => l.stage === "won");
 
           return {
             id: empId,
-            name: emp.fullName || emp.name || "Unknown",
-            role: (emp.roles && emp.roles[0]) || emp.role || "member",
+            name: emp.name || "Unknown",
+            role: emp.role || "member",
             assignedLeads: assigned.length,
             convertedLeads: won.length,
             conversionRate: assigned.length > 0 ? Math.round((won.length / assigned.length) * 100) : 0,

@@ -39,8 +39,7 @@ import { ConvertToProjectModal } from "@/components/projects/ConvertToProjectMod
 import { useTenantAuth } from "@/hooks/useTenantAuth";
 import { useLeads, Lead, isValidTransition, classifyLeadsByBudget } from "@/hooks/useLeads";
 import { useToast } from "@/hooks/use-toast";
-import { getDb } from "@/lib/firebase";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useFollowUps, FollowUp } from "@/hooks/useFollowUps";
 import { useEmployees } from "@/hooks/useEmployees";
@@ -385,7 +384,6 @@ export default function SalesPipelinePage() {
     if (!liveLead || !followUpData.date) return;
     await addFollowUp({
       leadId: liveLead.id,
-      tenantId: tenantId!,
       type: followUpData.type,
       scheduledAt: new Date(followUpData.date).toISOString(),
       status: "pending",
@@ -414,14 +412,15 @@ export default function SalesPipelinePage() {
 
   const handleOpenBudgetSettings = async () => {
     if (!tenantId) return;
-    const db = getDb();
-    const snap = await getDoc(doc(db, "tenants", tenantId));
-    if (snap.exists()) {
-      const config = snap.data()?.leadScoringConfig;
-      if (config) {
-        setHotThreshold(config.hotAmount ?? 1000000);
-        setWarmThreshold(config.warmAmount ?? 500000);
-      }
+    const { data } = await getSupabase()
+      .from("tenants")
+      .select("lead_scoring_config")
+      .eq("id", tenantId)
+      .single();
+    if (data?.lead_scoring_config) {
+      const config = data.lead_scoring_config as any;
+      setHotThreshold(config.hotAmount ?? 1000000);
+      setWarmThreshold(config.warmAmount ?? 500000);
     }
     setBudgetSettingsOpen(true);
   };
@@ -430,10 +429,10 @@ export default function SalesPipelinePage() {
     if (!tenantId) return;
     setConfigSaving(true);
     try {
-      const db = getDb();
-      await updateDoc(doc(db, "tenants", tenantId), {
-        leadScoringConfig: { hotAmount: hotThreshold, warmAmount: warmThreshold },
-      });
+      await getSupabase()
+        .from("tenants")
+        .update({ lead_scoring_config: { hotAmount: hotThreshold, warmAmount: warmThreshold } })
+        .eq("id", tenantId);
       if (applyToAll) {
         await classifyLeadsByBudget(tenantId, leads, { hotAmount: hotThreshold, warmAmount: warmThreshold });
       }

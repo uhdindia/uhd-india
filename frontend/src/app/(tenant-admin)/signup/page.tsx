@@ -7,8 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { getFirebaseAuth } from "@/lib/firebase";
-import { createUserWithEmailAndPassword } from "firebase/auth";
+import { getSupabase } from "@/lib/supabase";
 import { generateSlug } from "@/lib/firestoreHelpers";
 import { validateTenantSlug } from "@/lib/reservedSlugs";
 import { UserPlus } from "lucide-react";
@@ -67,27 +66,28 @@ export default function SignupPage() {
                 return;
             }
 
-            const auth = getFirebaseAuth();
+            const supabase = getSupabase();
 
-            // Create Firebase Auth account
-            const userCredential = await createUserWithEmailAndPassword(
-                auth,
-                formData.email,
-                formData.password
-            );
+            // Create Supabase Auth account
+            const { data: authData, error: authError } = await supabase.auth.signUp({
+                email: formData.email,
+                password: formData.password,
+            });
+            if (authError) throw authError;
 
-            // Get ID token for the newly created user
-            const idToken = await userCredential.user.getIdToken();
+            const uid = authData.user!.id;
+            const { data: sessionData } = await supabase.auth.getSession();
+            const access_token = sessionData.session?.access_token ?? "";
 
-            // Create tenant record via API (Admin SDK bypasses Firestore security rules)
+            // Create tenant record via API
             const res = await fetch("/api/auth/create-tenant", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${idToken}`,
+                    "Authorization": `Bearer ${access_token}`,
                 },
                 body: JSON.stringify({
-                    uid: userCredential.user.uid,
+                    uid,
                     name: formData.name,
                     email: formData.email,
                     phone: formData.phone,
@@ -106,7 +106,7 @@ export default function SignupPage() {
                 router.push("/login");
             }, 3000);
         } catch (err: any) {
-            if (err.code === "auth/email-already-in-use") {
+            if (err.message?.includes("already registered") || err.message?.includes("User already registered")) {
                 setError("An account with this email already exists");
             } else {
                 setError(`Failed to create account: ${err.message || "Please try again"}`);

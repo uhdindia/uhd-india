@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import nodemailer from "nodemailer";
-import { verifyAuth, verifyTenantAccess } from "@/lib/firestoreServer";
-import { getAdminDb } from "@/lib/firebaseAdmin";
+import { verifyAuth, verifyTenantAccess } from "@/lib/supabaseServer";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import { rateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
@@ -23,9 +23,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const db = getAdminDb();
-    const tenantDoc = await db.collection("tenants").doc(tenantId).get();
-    const tenantData = tenantDoc.exists ? tenantDoc.data() : null;
+    const { data: tenantData } = await getSupabaseAdmin()
+      .from("tenants")
+      .select("name")
+      .eq("id", tenantId)
+      .single();
+
     const businessName = tenantData?.name || "Interior Studio";
 
     const transporter = nodemailer.createTransport({

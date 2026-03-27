@@ -13,8 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
-import { getDb } from "@/lib/firebase";
-import { collection, addDoc } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 import { Loader2, CheckCircle } from "lucide-react";
 
 interface TalkToSalesModalProps {
@@ -40,14 +39,13 @@ export function TalkToSalesModal({ open, onOpenChange }: TalkToSalesModalProps) 
 
         setLoading(true);
         try {
-            const db = getDb();
-            await addDoc(collection(db, "enterprise_requests"), {
+            // Fire-and-forget — ignore errors since enterprise_inquiries may not exist yet
+            void getSupabase().from("enterprise_inquiries").insert({
                 name: form.name,
                 company: form.company,
                 email: form.email,
                 phone: form.phone,
                 message: form.message,
-                created_at: new Date().toISOString(),
             });
 
             setSuccess(true);

@@ -212,7 +212,7 @@ export default function FinancePage() {
         paidOn: new Date(),
         method: paymentForm.method as Payment["method"],
         reference: paymentForm.reference || undefined,
-        createdBy: currentUser.employeeId || currentUser.firebaseUser?.uid,
+        createdBy: currentUser.employeeId || currentUser.user?.id,
       };
 
       if (paymentTarget.type === "invoice") {
@@ -508,7 +508,7 @@ export default function FinancePage() {
                                 Record Payment
                               </Button>
                             )}
-                            {(bill.status === "overdue" || bill.status === "pending" || bill.status === "partial") && (
+                            {(bill.status === "overdue" || bill.status === "sent" || bill.status === "partial") && (
                               <Button
                                 size="sm"
                                 variant="outline"

@@ -1,265 +1,234 @@
 "use client";
 
 import { useState, useCallback, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
-import { uploadImage as uploadToStorage } from "@/lib/storageHelpers";
-import {
-    collection,
-    doc,
-    query,
-    orderBy,
-    addDoc,
-    updateDoc,
-    deleteDoc,
-    serverTimestamp,
-    type DocumentSnapshot,
-} from "firebase/firestore";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
+
+// Supabase migration: custom_pages in public.custom_pages table
+// tenantId param kept for backward compat but ignored internally
 
 export interface PageSection {
-    id: string;
-    type: "text" | "image" | "gallery" | "cta";
-    content: string;
-    imageUrl?: string;
-    imageUrls?: string[];
-    buttonText?: string;
-    buttonLink?: string;
-    order: number;
+  id: string;
+  type: "text" | "image" | "gallery" | "cta";
+  content: string;
+  imageUrl?: string;
+  imageUrls?: string[];
+  buttonText?: string;
+  buttonLink?: string;
+  order: number;
 }
 
 export interface WebsitePage {
-    id: string;
-    slug: string;
-    title: string;
-    isPublished: boolean;
-    order: number;
-    sections: PageSection[];
-    createdAt?: any;
-    updatedAt?: any;
+  id: string;
+  slug: string;
+  title: string;
+  isPublished: boolean;
+  order: number;
+  sections: PageSection[];
+  createdAt?: any;
+  updatedAt?: any;
 }
 
-function mapDocToPage(snap: DocumentSnapshot): WebsitePage {
-    const d = snap.data() ?? {};
-    return {
-        id: snap.id,
-        slug: d.slug ?? "",
-        title: d.title ?? "",
-        isPublished: d.isPublished ?? false,
-        order: d.sortOrder ?? 0,
-        sections: d.sections ?? [],
-        createdAt: d.createdAt,
-        updatedAt: d.updatedAt,
-    };
+function mapRowToPage(row: any): WebsitePage {
+  return {
+    id: row.id,
+    slug: row.slug ?? "",
+    title: row.title ?? "",
+    isPublished: row.is_published ?? false,
+    order: row.sort_order ?? 0,
+    sections: row.sections ?? [],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
-export function useWebsitePages(tenantId: string | null) {
-    const queryClient = useQueryClient();
-    const qk = ["website-pages", tenantId] as const;
-    const [saving, setSaving] = useState(false);
-    const db = getDb();
+export function useWebsitePages(tenantId?: string | null) {
+  const queryClient = useQueryClient();
+  const qk = ["website-pages"] as const;
+  const [saving, setSaving] = useState(false);
 
-    const collectionRef = useMemo(
-        () =>
-            query(
-                collection(db, `tenants/${tenantId}/customPages`),
-                orderBy("sortOrder", "asc")
-            ),
-        [db, tenantId]
+  const { data: pages = [], isLoading: loading } = useQuery({
+    queryKey: qk,
+    queryFn: async () => {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from("custom_pages")
+        .select("*")
+        .order("sort_order");
+      return (data ?? []).map(mapRowToPage);
+    },
+    staleTime: 30000,
+  });
+
+  const invalidate = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: qk }),
+    [queryClient]
+  );
+
+  const createPage = async (title: string, slug: string): Promise<string | null> => {
+    setSaving(true);
+    try {
+      const supabase = getSupabase();
+      const { data, error } = await supabase
+        .from("custom_pages")
+        .insert({
+          title,
+          slug: slug.toLowerCase().replace(/\s+/g, "-"),
+          is_published: false,
+          sort_order: pages.length,
+          sections: [],
+        })
+        .select("id")
+        .single();
+      if (error) throw error;
+      invalidate();
+      return data.id;
+    } catch (error) {
+      console.error("Error creating page:", error);
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updatePage = async (pageId: string, updates: Partial<WebsitePage>): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const supabase = getSupabase();
+      const dbUpdates: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (updates.title !== undefined) dbUpdates.title = updates.title;
+      if (updates.slug !== undefined) dbUpdates.slug = updates.slug;
+      if (updates.isPublished !== undefined) dbUpdates.is_published = updates.isPublished;
+      if (updates.order !== undefined) dbUpdates.sort_order = updates.order;
+      if (updates.sections !== undefined) dbUpdates.sections = updates.sections;
+      const { error } = await supabase
+        .from("custom_pages")
+        .update(dbUpdates)
+        .eq("id", pageId);
+      if (error) throw error;
+      invalidate();
+      return true;
+    } catch (error) {
+      console.error("Error updating page:", error);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deletePage = async (pageId: string): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const supabase = getSupabase();
+      const { error } = await supabase
+        .from("custom_pages")
+        .delete()
+        .eq("id", pageId);
+      if (error) throw error;
+      invalidate();
+      return true;
+    } catch (error) {
+      console.error("Error deleting page:", error);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const togglePublish = async (pageId: string, isPublished: boolean): Promise<boolean> => {
+    return updatePage(pageId, { isPublished });
+  };
+
+  const addSection = async (
+    pageId: string,
+    type: PageSection["type"],
+    content: string = ""
+  ): Promise<boolean> => {
+    const page = pages.find((p) => p.id === pageId);
+    if (!page) return false;
+    const newSection: PageSection = {
+      id: `section_${Date.now()}`,
+      type,
+      content,
+      order: page.sections.length,
+    };
+    return updatePage(pageId, { sections: [...page.sections, newSection] });
+  };
+
+  const updateSection = async (
+    pageId: string,
+    sectionId: string,
+    updates: Partial<PageSection>
+  ): Promise<boolean> => {
+    const page = pages.find((p) => p.id === pageId);
+    if (!page) return false;
+    const updatedSections = page.sections.map((s) =>
+      s.id === sectionId ? { ...s, ...updates } : s
     );
+    return updatePage(pageId, { sections: updatedSections });
+  };
 
-    const { data: pages = [], isLoading: loading } = useFirestoreQuery<WebsitePage>({
-        queryKey: qk,
-        collectionRef,
-        mapDoc: mapDocToPage,
-        enabled: !!tenantId,
-    });
+  const deleteSection = async (pageId: string, sectionId: string): Promise<boolean> => {
+    const page = pages.find((p) => p.id === pageId);
+    if (!page) return false;
+    const updatedSections = page.sections.filter((s) => s.id !== sectionId);
+    return updatePage(pageId, { sections: updatedSections });
+  };
 
-    const invalidate = useCallback(
-        () => queryClient.invalidateQueries({ queryKey: qk }),
-        [queryClient, qk]
-    );
+  const reorderPages = async (reorderedPages: WebsitePage[]): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const supabase = getSupabase();
+      await Promise.all(
+        reorderedPages.map((page, index) =>
+          supabase
+            .from("custom_pages")
+            .update({ sort_order: index })
+            .eq("id", page.id)
+        )
+      );
+      invalidate();
+      return true;
+    } catch (error) {
+      console.error("Error reordering pages:", error);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
 
-    // Create a new page
-    const createPage = async (title: string, slug: string): Promise<string | null> => {
-        if (!tenantId) return null;
+  const uploadSectionImage = async (file: File, pageId: string): Promise<string | null> => {
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("folder", "pages");
+      const res = await fetch("/api/upload", { method: "POST", body: formData });
+      if (!res.ok) throw new Error("Upload failed");
+      const json = await res.json();
+      return json.url ?? null;
+    } catch (error) {
+      console.error("Error uploading section image:", error);
+      return null;
+    }
+  };
 
-        setSaving(true);
-        try {
-            const docRef = await addDoc(
-                collection(db, `tenants/${tenantId}/customPages`),
-                {
-                    tenantId,
-                    title,
-                    slug: slug.toLowerCase().replace(/\s+/g, "-"),
-                    isPublished: false,
-                    sortOrder: pages.length,
-                    sections: [],
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                }
-            );
+  const publishedPages = useMemo(() => pages.filter((p) => p.isPublished), [pages]);
 
-            invalidate();
-            return docRef.id;
-        } catch (error) {
-            console.error("Error creating page:", error);
-            return null;
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    // Update a page
-    const updatePage = async (pageId: string, updates: Partial<WebsitePage>): Promise<boolean> => {
-        if (!tenantId) return false;
-
-        setSaving(true);
-        try {
-            const dbUpdates: Record<string, any> = {};
-            if (updates.title !== undefined) dbUpdates.title = updates.title;
-            if (updates.slug !== undefined) dbUpdates.slug = updates.slug;
-            if (updates.isPublished !== undefined) dbUpdates.isPublished = updates.isPublished;
-            if (updates.order !== undefined) dbUpdates.sortOrder = updates.order;
-            if (updates.sections !== undefined) dbUpdates.sections = updates.sections;
-            dbUpdates.updatedAt = serverTimestamp();
-
-            await updateDoc(
-                doc(db, `tenants/${tenantId}/customPages`, pageId),
-                dbUpdates
-            );
-
-            invalidate();
-            return true;
-        } catch (error) {
-            console.error("Error updating page:", error);
-            return false;
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    // Delete a page
-    const deletePage = async (pageId: string): Promise<boolean> => {
-        if (!tenantId) return false;
-
-        setSaving(true);
-        try {
-            await deleteDoc(doc(db, `tenants/${tenantId}/customPages`, pageId));
-
-            invalidate();
-            return true;
-        } catch (error) {
-            console.error("Error deleting page:", error);
-            return false;
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    // Toggle page publish status
-    const togglePublish = async (pageId: string, isPublished: boolean): Promise<boolean> => {
-        return updatePage(pageId, { isPublished });
-    };
-
-    // Add section to page
-    const addSection = async (
-        pageId: string,
-        type: PageSection["type"],
-        content: string = ""
-    ): Promise<boolean> => {
-        const page = pages.find((p) => p.id === pageId);
-        if (!page) return false;
-
-        const newSection: PageSection = {
-            id: `section_${Date.now()}`,
-            type,
-            content,
-            order: page.sections.length,
-        };
-
-        return updatePage(pageId, {
-            sections: [...page.sections, newSection],
-        });
-    };
-
-    // Update section
-    const updateSection = async (
-        pageId: string,
-        sectionId: string,
-        updates: Partial<PageSection>
-    ): Promise<boolean> => {
-        const page = pages.find((p) => p.id === pageId);
-        if (!page) return false;
-
-        const updatedSections = page.sections.map((s) =>
-            s.id === sectionId ? { ...s, ...updates } : s
-        );
-
-        return updatePage(pageId, { sections: updatedSections });
-    };
-
-    // Delete section
-    const deleteSection = async (pageId: string, sectionId: string): Promise<boolean> => {
-        const page = pages.find((p) => p.id === pageId);
-        if (!page) return false;
-
-        const updatedSections = page.sections.filter((s) => s.id !== sectionId);
-        return updatePage(pageId, { sections: updatedSections });
-    };
-
-    // Reorder pages
-    const reorderPages = async (reorderedPages: WebsitePage[]): Promise<boolean> => {
-        if (!tenantId) return false;
-
-        setSaving(true);
-        try {
-            await Promise.all(
-                reorderedPages.map((page, index) =>
-                    updateDoc(
-                        doc(db, `tenants/${tenantId}/customPages`, page.id),
-                        { sortOrder: index }
-                    )
-                )
-            );
-            invalidate();
-            return true;
-        } catch (error) {
-            console.error("Error reordering pages:", error);
-            return false;
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    // Upload image for section (uses Firebase Storage)
-    const uploadSectionImage = async (file: File, pageId: string): Promise<string | null> => {
-        if (!tenantId) return null;
-
-        try {
-            return await uploadToStorage(file, tenantId, "pages");
-        } catch (error) {
-            console.error("Error uploading section image:", error);
-            return null;
-        }
-    };
-
-    // Get published pages only (for public website)
-    const publishedPages = useMemo(() => pages.filter((p) => p.isPublished), [pages]);
-
-    return {
-        pages,
-        publishedPages,
-        loading,
-        saving,
-        createPage,
-        updatePage,
-        deletePage,
-        togglePublish,
-        addSection,
-        updateSection,
-        deleteSection,
-        reorderPages,
-        uploadSectionImage,
-    };
+  return {
+    pages,
+    publishedPages,
+    loading,
+    saving,
+    createPage,
+    updatePage,
+    deletePage,
+    togglePublish,
+    addSection,
+    updateSection,
+    deleteSection,
+    reorderPages,
+    uploadSectionImage,
+  };
 }

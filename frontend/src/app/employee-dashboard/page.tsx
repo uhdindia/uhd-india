@@ -2,11 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { getDb, getFirebaseAuth } from "@/lib/firebase";
-import {
-    doc, getDoc, collection, onSnapshot, updateDoc, query, where, orderBy
-} from "firebase/firestore";
-import { onAuthStateChanged } from "firebase/auth";
+import { getSupabase } from "@/lib/supabase";
 import {
     Loader2, LogOut, Phone, MapPin, FileText, MessageSquare,
     Calendar, CheckCircle, TrendingUp, Briefcase, DollarSign,
@@ -149,153 +145,143 @@ export default function EmployeeDashboard() {
         catch { router.push("/login"); return; }
 
         const { id, tenantId } = sessionData;
-        const db = getDb();
-        const auth = getFirebaseAuth();
+        const supabase = getSupabase();
+        let cancelled = false;
 
-        // Track Firestore unsubscribers so we can clean up on unmount
-        const firestoreUnsubs: (() => void)[] = [];
-        let listenersStarted = false;
-
-        // Wait for Firebase Auth to restore its state before starting Firestore
-        // listeners. Without this, listeners fire before the auth token is ready
-        // and Firestore returns permission-denied errors.
-        const authUnsub = onAuthStateChanged(auth, (user) => {
-            if (!user) {
+        async function loadData() {
+            // Verify Supabase session
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session) {
                 sessionStorage.removeItem("employeeSession");
                 router.push("/login");
                 return;
             }
 
-            // Only register listeners once (onAuthStateChanged can fire multiple times)
-            if (listenersStarted) return;
-            listenersStarted = true;
+            // Fetch employee record
+            const { data: empData } = await supabase
+                .from("employees")
+                .select("id,name,email,area,phone,total_work,current_work,role,roles,tenant_id,is_active")
+                .eq("id", id)
+                .single();
 
-            const empRef = doc(db, `tenants/${tenantId}/employees`, id);
-            const empUnsub = onSnapshot(empRef, (snap) => {
-                if (!snap.exists()) {
-                    sessionStorage.removeItem("employeeSession");
-                    router.push("/login");
-                    return;
-                }
-                const data = snap.data();
-                const roles: string[] = data.roles ?? data.role_names ?? (data.role ? [data.role] : []);
+            if (!empData || !empData.is_active) {
+                sessionStorage.removeItem("employeeSession");
+                router.push("/login");
+                return;
+            }
+
+            if (!cancelled) {
+                const roles: string[] = empData.roles?.length ? empData.roles : [empData.role || "designer"];
                 setEmployee({
-                    id: snap.id,
+                    id: empData.id,
                     tenantId,
-                    name: data.fullName ?? data.full_name ?? data.name ?? "",
-                    email: data.email ?? "",
-                    area: data.area ?? "",
-                    phone: data.phone ?? "",
-                    totalWork: data.total_work ?? 0,
-                    currentWork: data.current_work ?? "None",
+                    name: empData.name ?? "",
+                    email: empData.email ?? "",
+                    area: empData.area ?? "",
+                    phone: empData.phone ?? "",
+                    totalWork: empData.total_work ?? 0,
+                    currentWork: empData.current_work ?? "None",
                     roles,
                 });
                 setLoading(false);
-            });
-            firestoreUnsubs.push(empUnsub);
+            }
 
-            // Brand name
-            getDoc(doc(db, `tenants/${tenantId}/pages/brand`)).then((snap) => {
-                if (snap.exists()) {
-                    const c = snap.data().content || snap.data();
-                    setBrandName(c.brandName || "");
-                }
-            });
+            // Fetch brand name
+            const { data: wconfig } = await supabase
+                .from("website_config")
+                .select("brand")
+                .eq("id", "main")
+                .single();
+            if (!cancelled && wconfig?.brand) {
+                setBrandName((wconfig.brand as any).brandName || "");
+            }
 
-            // Estimates (designer / project_manager / site_supervisor)
-            const ordersUnsub = onSnapshot(collection(db, `tenants/${tenantId}/estimates`), (snap) => {
-                const all = snap.docs.map((d) => {
-                    const r = d.data();
-                    return {
-                        id: d.id,
-                        clientName: r.client_name,
-                        customerInfo: r.customer_info,
-                        plan: r.plan,
-                        totalAmount: r.total_amount,
-                        estimatedAmount: r.estimated_amount,
-                        status: r.status,
-                        assignedTo: r.assigned_to,
-                        createdAt: r.created_at,
-                        timeline: r.timeline || [],
-                    } as AssignedOrder;
-                });
-                setOrders(all.filter((o) => o.assignedTo === id));
-            });
-            firestoreUnsubs.push(ordersUnsub);
+            // Fetch estimates assigned to this employee
+            const { data: estimatesData } = await supabase
+                .from("estimates")
+                .select("id,customer_info,plan,total_amount,status,assigned_to,created_at")
+                .eq("tenant_id", tenantId)
+                .eq("assigned_to", id);
+            if (!cancelled) {
+                setOrders((estimatesData || []).map((r: any) => ({
+                    id: r.id,
+                    customerInfo: r.customer_info,
+                    plan: r.plan,
+                    totalAmount: r.total_amount,
+                    status: r.status,
+                    assignedTo: r.assigned_to,
+                    createdAt: r.created_at,
+                    timeline: [],
+                })));
+            }
 
-            // Consultations (sales / general)
-            const requestsUnsub = onSnapshot(collection(db, `tenants/${tenantId}/consultations`), (snap) => {
-                const all = snap.docs.map((d) => {
-                    const r = d.data();
-                    return {
-                        id: d.id,
-                        clientName: r.client_name || r.name,
-                        phone: r.phone,
-                        phoneNumber: r.phone_number,
-                        requirement: r.requirement,
-                        status: r.status,
-                        createdAt: r.created_at,
-                        assignedTo: r.assigned_to,
-                        timeline: r.timeline || [],
-                    } as AssignedRequest;
-                });
-                setRequests(all.filter((r) => r.assignedTo === id));
-            });
-            firestoreUnsubs.push(requestsUnsub);
+            // Fetch consultations assigned to this employee
+            const { data: consultData } = await supabase
+                .from("consultations")
+                .select("id,client_name,phone,requirement,status,created_at,assigned_to")
+                .eq("tenant_id", tenantId)
+                .eq("assigned_to", id);
+            if (!cancelled) {
+                setRequests((consultData || []).map((r: any) => ({
+                    id: r.id,
+                    clientName: r.client_name,
+                    phone: r.phone,
+                    requirement: r.requirement,
+                    status: r.status,
+                    createdAt: r.created_at,
+                    assignedTo: r.assigned_to,
+                    timeline: [],
+                })));
+            }
 
-            // Leads (sales)
-            const leadsUnsub = onSnapshot(
-                query(collection(db, `tenants/${tenantId}/leads`), where("assignedTo", "==", id)),
-                (snap) => {
-                    setLeads(snap.docs.map((d) => {
-                        const r = d.data();
-                        return {
-                            id: d.id,
-                            name: r.name ?? "",
-                            phone: r.phone,
-                            email: r.email,
-                            stage: r.stage ?? "new",
-                            temperature: r.temperature ?? "cold",
-                            estimatedValue: r.estimatedValue,
-                            assignedTo: r.assignedTo,
-                            lastContactedAt: r.lastContactedAt,
-                            createdAt: r.createdAt,
-                            nextFollowUp: r.nextFollowUp,
-                        } as AssignedLead;
-                    }));
-                }
-            );
-            firestoreUnsubs.push(leadsUnsub);
+            // Fetch leads assigned to this employee
+            const { data: leadsData } = await supabase
+                .from("leads")
+                .select("id,name,phone,email,stage,temperature,total_amount,assigned_to,last_contacted_at,created_at,next_follow_up")
+                .eq("tenant_id", tenantId)
+                .eq("assigned_to", id);
+            if (!cancelled) {
+                setLeads((leadsData || []).map((r: any) => ({
+                    id: r.id,
+                    name: r.name ?? "",
+                    phone: r.phone,
+                    email: r.email,
+                    stage: r.stage ?? "new",
+                    temperature: r.temperature ?? "cold",
+                    estimatedValue: r.total_amount,
+                    assignedTo: r.assigned_to,
+                    lastContactedAt: r.last_contacted_at,
+                    createdAt: r.created_at,
+                    nextFollowUp: r.next_follow_up,
+                })));
+            }
 
-            // Projects (project_manager / site_supervisor / designer)
-            const projectsUnsub = onSnapshot(collection(db, `tenants/${tenantId}/projects`), (snap) => {
-                const all = snap.docs.map((d) => {
-                    const r = d.data();
-                    return {
-                        id: d.id,
-                        clientName: r.clientName ?? "",
-                        projectName: r.name ?? "",
-                        status: r.status ?? "planning",
-                        startDate: r.startDate,
-                        expectedEndDate: r.targetEndDate,
-                        totalAmount: r.contractValue,
-                        assignedDesigner: r.designerId,
-                        assignedSupervisor: r.supervisorId,
-                        assignedTo: r.managerId,
-                        createdAt: r.createdAt,
-                    } as AssignedProject;
-                });
-                setProjects(all.filter((p) =>
-                    p.assignedTo === id || p.assignedDesigner === id || p.assignedSupervisor === id
-                ));
-            });
-            firestoreUnsubs.push(projectsUnsub);
-        });
+            // Fetch projects assigned to this employee
+            const { data: projectsData } = await supabase
+                .from("projects")
+                .select("id,client_name,project_name,status,start_date,expected_end_date,total_amount,assigned_to,assigned_designer,assigned_supervisor,created_at")
+                .eq("tenant_id", tenantId)
+                .or(`assigned_to.eq.${id},assigned_designer.eq.${id},assigned_supervisor.eq.${id}`);
+            if (!cancelled) {
+                setProjects((projectsData || []).map((r: any) => ({
+                    id: r.id,
+                    clientName: r.client_name ?? "",
+                    projectName: r.project_name ?? "",
+                    status: r.status ?? "planning",
+                    startDate: r.start_date,
+                    expectedEndDate: r.expected_end_date,
+                    totalAmount: r.total_amount,
+                    assignedDesigner: r.assigned_designer,
+                    assignedSupervisor: r.assigned_supervisor,
+                    assignedTo: r.assigned_to,
+                    createdAt: r.created_at,
+                })));
+            }
+        }
 
-        return () => {
-            authUnsub();
-            firestoreUnsubs.forEach((fn) => fn());
-        };
+        loadData().catch(console.error);
+
+        return () => { cancelled = true; };
     }, [router]);
 
     const handleLogout = () => {
@@ -305,7 +291,7 @@ export default function EmployeeDashboard() {
 
     const formatDate = (ts: any) => {
         if (!ts) return "-";
-        const d = ts.toDate ? ts.toDate() : new Date(ts);
+        const d = new Date(ts);
         if (isNaN(d.getTime())) return "-";
         return d.toLocaleDateString("en-IN", { month: "short", day: "numeric", year: "numeric" });
     };
@@ -327,20 +313,20 @@ export default function EmployeeDashboard() {
         if (!employee || !selectedItem || !newStatus) return;
         setIsUpdating(true);
         try {
-            const db = getDb();
-            const col = updateType === "order" ? "estimates" : "consultations";
-            const ref = doc(db, `tenants/${employee.tenantId}/${col}`, selectedItem.id);
-            const snap = await getDoc(ref);
-            const existing = snap.data()?.timeline || [];
-            await updateDoc(ref, {
-                status: newStatus,
-                timeline: [...existing, {
-                    status: newStatus,
-                    timestamp: new Date().toISOString(),
-                    updatedBy: employee.name,
-                    note: statusNote,
-                }],
-            });
+            const supabase = getSupabase();
+            const table = updateType === "order" ? "estimates" : "consultations";
+            const { error } = await supabase
+                .from(table)
+                .update({ status: newStatus, updated_at: new Date().toISOString() })
+                .eq("id", selectedItem.id)
+                .eq("tenant_id", employee.tenantId);
+            if (error) throw error;
+            // Update local state
+            if (updateType === "order") {
+                setOrders((prev) => prev.map((o) => o.id === selectedItem.id ? { ...o, status: newStatus } : o));
+            } else {
+                setRequests((prev) => prev.map((r) => r.id === selectedItem.id ? { ...r, status: newStatus } : r));
+            }
             setIsDialogOpen(false);
             setNewStatus("");
             setStatusNote("");

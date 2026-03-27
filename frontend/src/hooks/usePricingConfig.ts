@@ -1,10 +1,8 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import { doc, setDoc, serverTimestamp } from "firebase/firestore";
-import { useFirestoreDoc } from "@/lib/firestoreQuery";
+import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 
 // New three-tier pricing structure
 export interface PricingItem {
@@ -73,18 +71,9 @@ export interface PricingConfig {
     roomPricing?: PricingRule[];
     materialGrades?: MultiplierRule[];
     finishTypes?: MultiplierRule[];
-    livingArea?: {
-        [key: string]: LivingAreaOption;
-    };
-    kitchen?: {
-        woodTypes: KitchenWoodType[];
-        layouts: KitchenLayout[];
-        addOns: KitchenAddOn[];
-    };
-    bedrooms?: {
-        counts: BedroomCount[];
-        [key: string]: any;
-    };
+    livingArea?: { [key: string]: LivingAreaOption; };
+    kitchen?: { woodTypes: KitchenWoodType[]; layouts: KitchenLayout[]; addOns: KitchenAddOn[]; };
+    bedrooms?: { counts: BedroomCount[]; [key: string]: any; };
 
     version?: number;
     active?: boolean;
@@ -95,51 +84,13 @@ export interface PricingConfig {
 }
 
 // Legacy interfaces
-export interface PricingRule {
-    id: string;
-    name: string;
-    rate: number;
-    enabled: boolean;
-}
-
-export interface MultiplierRule {
-    id: string;
-    name: string;
-    multiplier: number;
-    enabled?: boolean;
-}
-
-export interface LivingAreaOption {
-    enabled: boolean;
-    price: number;
-}
-
-export interface KitchenWoodType {
-    id: string;
-    name: string;
-    multiplier: number;
-    enabled: boolean;
-}
-
-export interface KitchenLayout {
-    id: string;
-    name: string;
-    basePrice: number;
-    enabled: boolean;
-}
-
-export interface KitchenAddOn {
-    id: string;
-    name: string;
-    price: number;
-    enabled: boolean;
-}
-
-export interface BedroomCount {
-    count: number;
-    basePrice: number;
-    enabled: boolean;
-}
+export interface PricingRule { id: string; name: string; rate: number; enabled: boolean; }
+export interface MultiplierRule { id: string; name: string; multiplier: number; enabled?: boolean; }
+export interface LivingAreaOption { enabled: boolean; price: number; }
+export interface KitchenWoodType { id: string; name: string; multiplier: number; enabled: boolean; }
+export interface KitchenLayout { id: string; name: string; basePrice: number; enabled: boolean; }
+export interface KitchenAddOn { id: string; name: string; price: number; enabled: boolean; }
+export interface BedroomCount { count: number; basePrice: number; enabled: boolean; }
 
 function createDefaultConfig(): PricingConfig {
     return {
@@ -232,38 +183,34 @@ function createDefaultConfig(): PricingConfig {
 export function usePricingConfig(tenantId: string | null) {
     const queryClient = useQueryClient();
     const qk = ["pricing-config", tenantId] as const;
-    const db = getDb();
 
-    const pricingDocRef = useMemo(
-        () => (tenantId ? doc(db, `tenants/${tenantId}/pricing/config`) : null),
-        [db, tenantId]
-    );
-
-    const { data: config = null, isLoading: loading } = useFirestoreDoc<PricingConfig>({
+    const { data: config = null, isLoading: loading } = useQuery<PricingConfig | null>({
         queryKey: qk,
-        docRef: pricingDocRef!,
-        mapDoc: (snap) => {
-            if (!snap.exists()) return createDefaultConfig();
-            const data = snap.data()!;
+        queryFn: async () => {
+            const supabase = getSupabase();
+            const { data, error } = await supabase
+                .from("pricing_config")
+                .select("config")
+                .eq("id", "main")
+                .single();
+            if (error && error.code !== "PGRST116") throw error;
+            if (!data?.config) return createDefaultConfig();
 
-            const parsed: PricingConfig = {
-                categories: data.categories || [],
-                kitchenLayouts: data.kitchenLayouts || [],
-                kitchenMaterials: data.kitchenMaterials || [],
-                carpetAreaSettings: data.carpetAreaSettings || undefined,
-                calculationRules: data.calculationRules || undefined,
-                version: data.version || 1,
+            const cfg = data.config as any;
+            if (!cfg.categories || cfg.categories.length === 0) return createDefaultConfig();
+
+            return {
+                categories: cfg.categories || [],
+                kitchenLayouts: cfg.kitchenLayouts || [],
+                kitchenMaterials: cfg.kitchenMaterials || [],
+                carpetAreaSettings: cfg.carpetAreaSettings || undefined,
+                calculationRules: cfg.calculationRules || undefined,
+                version: cfg.version || 1,
                 active: true,
-                lastUpdated: data.updatedAt || data.lastUpdated,
-            };
-
-            if (!parsed.categories || parsed.categories.length === 0) {
-                return createDefaultConfig();
-            }
-
-            return parsed;
+                lastUpdated: cfg.lastUpdated || cfg.updatedAt,
+            } as PricingConfig;
         },
-        enabled: !!tenantId && !!pricingDocRef,
+        enabled: !!tenantId,
     });
 
     const invalidate = useCallback(
@@ -274,16 +221,22 @@ export function usePricingConfig(tenantId: string | null) {
     const saveConfig = async (newConfig: PricingConfig) => {
         if (!tenantId) return;
         try {
-            await setDoc(doc(db, `tenants/${tenantId}/pricing/config`), {
+            const supabase = getSupabase();
+            const configToSave = {
                 categories: newConfig.categories || [],
                 kitchenLayouts: newConfig.kitchenLayouts || [],
                 kitchenMaterials: newConfig.kitchenMaterials || [],
                 carpetAreaSettings: newConfig.carpetAreaSettings || null,
                 calculationRules: newConfig.calculationRules || null,
                 version: (newConfig.version || 0) + 1,
-                updatedAt: serverTimestamp(),
-            }, { merge: true });
+                lastUpdated: new Date().toISOString(),
+            };
 
+            const { error } = await supabase
+                .from("pricing_config")
+                .upsert({ id: "main", config: configToSave, updated_at: new Date().toISOString() });
+
+            if (error) throw error;
             invalidate();
             return true;
         } catch (error) {

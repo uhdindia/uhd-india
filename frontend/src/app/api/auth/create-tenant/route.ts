@@ -1,67 +1,77 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminAuth, getAdminDb } from "@/lib/firebaseAdmin";
+import { getSupabaseAdmin } from "@/lib/supabase";
+import { verifyAuth } from "@/lib/supabaseServer";
+import { rateLimit } from "@/lib/rateLimit";
 
+/**
+ * POST /api/auth/create-tenant
+ * Called by signup/page.tsx after Supabase Auth user is created.
+ * Creates the tenant record and links the user as owner.
+ */
 export async function POST(req: NextRequest) {
-    try {
-        const { uid, name, email, phone, businessName, slug } = await req.json();
+  try {
+    const rateLimited = rateLimit(req, { max: 5, windowMs: 60_000, keyPrefix: "create-tenant" });
+    if (rateLimited) return rateLimited;
 
-        // Verify the caller is the same user who just signed up
-        const authHeader = req.headers.get("Authorization");
-        if (!authHeader?.startsWith("Bearer ")) {
-            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-        }
-        const idToken = authHeader.slice(7);
-        const decoded = await getAdminAuth().verifyIdToken(idToken);
-        if (decoded.uid !== uid) {
-            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-        }
+    const { user, response: authError } = await verifyAuth(req);
+    if (authError) return authError;
 
-        const adminDb = getAdminDb();
+    const { uid, name, email, phone, businessName, slug } = await req.json();
 
-        // Deduplicate slug using Admin SDK (bypasses Firestore security rules)
-        let uniqueSlug = slug;
-        let counter = 1;
-        let exists = true;
-        while (exists) {
-            const snap = await adminDb
-                .collection("tenants")
-                .where("slug", "==", uniqueSlug)
-                .limit(1)
-                .get();
-            if (snap.empty) {
-                exists = false;
-            } else {
-                uniqueSlug = `${slug}-${counter}`;
-                counter++;
-            }
-        }
-
-        // Create tenant — set both ownerId and ownerUid so isTenantOwner() rule passes
-        const tenantRef = await adminDb.collection("tenants").add({
-            ownerId: uid,
-            ownerUid: uid,
-            name: businessName,
-            email,
-            phone: phone || "",
-            slug: uniqueSlug,
-            status: "pending",
-            subscription: "free",
-            createdAt: new Date(),
-        });
-
-        // Create activity log entry
-        try {
-            await adminDb.collection("activities").add({
-                type: "signup",
-                description: `New designer signup: ${businessName}`,
-                metadata: { email, slug: uniqueSlug, tenantId: tenantRef.id },
-                createdAt: new Date(),
-            });
-        } catch { /* non-fatal */ }
-
-        return NextResponse.json({ tenantId: tenantRef.id, slug: uniqueSlug });
-    } catch (err: any) {
-        console.error("Create tenant error:", err);
-        return NextResponse.json({ error: err.message || "Failed to create tenant" }, { status: 500 });
+    if (!uid || !name || !email || !businessName || !slug) {
+      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
+
+    // Verify the token uid matches the body uid
+    if (user!.id !== uid) {
+      return NextResponse.json({ error: "Token mismatch" }, { status: 403 });
+    }
+
+    const adminClient = getSupabaseAdmin();
+
+    // Check slug uniqueness
+    const { data: existing } = await adminClient
+      .from("tenants")
+      .select("id")
+      .eq("store_id", slug)
+      .maybeSingle();
+
+    if (existing) {
+      return NextResponse.json({ error: "slug_taken" }, { status: 409 });
+    }
+
+    // Insert tenant
+    const { data: tenant, error: tenantError } = await adminClient
+      .from("tenants")
+      .insert({
+        owner_uid: uid,
+        name,
+        email: email.trim().toLowerCase(),
+        phone: phone || null,
+        business_name: businessName,
+        store_id: slug,
+        status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (tenantError) throw tenantError;
+
+    const tenantId = tenant.id;
+
+    // Upsert user record as admin
+    await adminClient.from("users").upsert({
+      id: uid,
+      email: email.trim().toLowerCase(),
+      name,
+      phone: phone || null,
+      role: "admin",
+      tenant_id: tenantId,
+    }, { onConflict: "id" });
+
+    return NextResponse.json({ success: true, tenantId });
+  } catch (err: any) {
+    console.error("create-tenant error:", err);
+    return NextResponse.json({ error: err.message || "Failed to create tenant" }, { status: 500 });
+  }
 }

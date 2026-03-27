@@ -1,102 +1,75 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminAuth, getAdminDb } from "@/lib/firebaseAdmin";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import { rateLimit } from "@/lib/rateLimit";
 
 /**
  * POST /api/auth/employee-login
- * Verifies a Firebase ID token then finds the matching employee record.
- * Uses Admin SDK so Firestore security rules are bypassed.
- * Returns employee session data on success.
+ * Client signs in via Supabase Auth, passes the access_token here.
+ * Server verifies the token, finds the matching employee record, returns session.
  */
 export async function POST(req: NextRequest) {
-    try {
-        const rateLimited = rateLimit(req, { max: 10, windowMs: 60_000, keyPrefix: "emp-login" });
-        if (rateLimited) return rateLimited;
+  try {
+    const rateLimited = rateLimit(req, { max: 10, windowMs: 60_000, keyPrefix: "emp-login" });
+    if (rateLimited) return rateLimited;
 
-        const { idToken } = await req.json();
-        if (!idToken) {
-            return NextResponse.json({ error: "idToken is required" }, { status: 400 });
-        }
-
-        const adminAuth = getAdminAuth();
-        const db = getAdminDb();
-
-        // 1. Verify the Firebase ID token
-        const decoded = await adminAuth.verifyIdToken(idToken);
-        const uid = decoded.uid;
-        const email = decoded.email || "";
-
-        // 2. Read users/{uid} to get tenantId (set when admin grants login access)
-        const userDoc = await db.collection("users").doc(uid).get();
-        const userData = userDoc.exists ? userDoc.data() : null;
-        const tenantId: string | null = userData?.tenantId || userData?.tenant_id || null;
-
-        // Helper to shape the response
-        const toSession = (docId: string, d: any, tid: string) => ({
-            id: docId,
-            name: d.full_name || d.fullName || d.name || email.split("@")[0],
-            email: d.email || email,
-            area: d.area || "",
-            phone: d.phone || "",
-            role: d.role || d.primaryRole || "designer",
-            roles: d.roles || d.role_names || [d.role || "designer"],
-            tenantId: tid,
-            totalWork: d.total_work || 0,
-            currentWork: d.current_work || "None",
-        });
-
-        // 3a. Fast path: query the known tenant's employees by userId field
-        if (tenantId) {
-            const empSnap = await db
-                .collection("tenants").doc(tenantId)
-                .collection("employees")
-                .where("userId", "==", uid)
-                .limit(1)
-                .get();
-
-            if (!empSnap.empty) {
-                const d = empSnap.docs[0].data();
-                if (d.is_active !== false && d.isActive !== false) {
-                    return NextResponse.json({ employee: toSession(empSnap.docs[0].id, d, tenantId) });
-                }
-                return NextResponse.json({ error: "Account is inactive." }, { status: 403 });
-            }
-        }
-
-        // 3b. Fallback: collectionGroup search by email (catches pre-fix employees)
-        const emailSnap = await db
-            .collectionGroup("employees")
-            .where("email", "==", email)
-            .limit(1)
-            .get();
-
-        if (!emailSnap.empty) {
-            const d = emailSnap.docs[0].data();
-            const empTenantId: string = d.tenant_id || d.tenantId || tenantId || "";
-            if (!empTenantId) {
-                return NextResponse.json({ error: "Employee tenant not configured." }, { status: 403 });
-            }
-            if (d.is_active === false || d.isActive === false) {
-                return NextResponse.json({ error: "Account is inactive." }, { status: 403 });
-            }
-
-            // Backfill: write userId + tenantId so future logins use fast path
-            await emailSnap.docs[0].ref.update({ userId: uid }).catch(() => {});
-            await db.collection("users").doc(uid).set(
-                { tenantId: empTenantId, role: "employee" },
-                { merge: true }
-            ).catch(() => {});
-
-            return NextResponse.json({ employee: toSession(emailSnap.docs[0].id, d, empTenantId) });
-        }
-
-        return NextResponse.json({ error: "No active employee account found." }, { status: 404 });
-
-    } catch (err: any) {
-        if (err.code === "auth/id-token-expired" || err.code === "auth/argument-error") {
-            return NextResponse.json({ error: "Invalid or expired token." }, { status: 401 });
-        }
-        console.error("employee-login error:", err);
-        return NextResponse.json({ error: err.message || "Login failed" }, { status: 500 });
+    const { access_token } = await req.json();
+    if (!access_token) {
+      return NextResponse.json({ error: "access_token is required" }, { status: 400 });
     }
+
+    const adminClient = getSupabaseAdmin();
+
+    // 1. Verify the token
+    const { data: { user }, error: tokenError } = await adminClient.auth.getUser(access_token);
+    if (tokenError || !user) {
+      return NextResponse.json({ error: "Invalid or expired token." }, { status: 401 });
+    }
+
+    const uid = user.id;
+    const email = user.email || "";
+
+    // 2. Find employee by auth_uid OR email
+    const { data: emp } = await adminClient
+      .from("employees")
+      .select("id,name,email,area,phone,role,roles,tenant_id,total_work,current_work,auth_uid,is_active")
+      .or(`auth_uid.eq.${uid},email.eq.${email}`)
+      .eq("is_active", true)
+      .limit(1)
+      .maybeSingle();
+
+    if (!emp) {
+      return NextResponse.json({ error: "No active employee account found." }, { status: 404 });
+    }
+
+    // 3. Backfill auth_uid if missing
+    if (!emp.auth_uid) {
+      void adminClient.from("employees").update({ auth_uid: uid }).eq("id", emp.id);
+    }
+
+    // 4. Ensure users table has tenant_id + role
+    await adminClient.from("users").upsert({
+      id: uid,
+      email,
+      role: "customer", // keep as customer, role resolved via employees table
+      tenant_id: emp.tenant_id,
+    }, { onConflict: "id", ignoreDuplicates: false });
+
+    const employee = {
+      id: emp.id,
+      name: emp.name || email.split("@")[0],
+      email: emp.email || email,
+      area: emp.area || "",
+      phone: emp.phone || "",
+      role: emp.role || "designer",
+      roles: emp.roles?.length ? emp.roles : [emp.role || "designer"],
+      tenantId: emp.tenant_id,
+      totalWork: emp.total_work || 0,
+      currentWork: emp.current_work || "None",
+    };
+
+    return NextResponse.json({ employee });
+  } catch (err: any) {
+    console.error("employee-login error:", err);
+    return NextResponse.json({ error: err.message || "Login failed" }, { status: 500 });
+  }
 }

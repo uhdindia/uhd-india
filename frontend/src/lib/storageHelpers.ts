@@ -1,4 +1,4 @@
-import { getFirebaseAuth } from "./firebase";
+import { getSupabase } from "./supabase";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
@@ -32,13 +32,12 @@ export async function uploadImage(file: File, tenantId: string, folder: string):
     throw new Error(`File type "${file.type}" is not allowed. Accepted types: images, PDF, documents, and text files.`);
   }
 
-  const auth = getFirebaseAuth();
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
+  const { data: { session } } = await getSupabase().auth.getSession();
+  if (!session) {
     throw new Error("Not authenticated");
   }
 
-  const token = await currentUser.getIdToken();
+  const token = session.access_token;
 
   const formData = new FormData();
   formData.append("file", file);

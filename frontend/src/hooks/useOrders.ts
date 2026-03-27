@@ -1,28 +1,8 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
-import {
-    collection,
-    doc,
-    query,
-    orderBy,
-    limit,
-    addDoc,
-    updateDoc,
-    serverTimestamp,
-    writeBatch,
-    type DocumentSnapshot,
-} from "firebase/firestore";
-
-// =============================================================================
-// Firebase migration:
-//   - estimates → tenants/{tenantId}/estimates
-//   - activity_logs → tenants/{tenantId}/activityLogs
-//   - All fields are camelCase in Firestore
-// =============================================================================
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 
 export interface Order {
     id: string;
@@ -35,8 +15,6 @@ export interface Order {
     carpetArea?: number;
     lineItems?: any[];
     totalAmount?: number;
-
-    // Shared fields
     status?: "draft" | "sent" | "approved" | "rejected" | "expired";
     createdAt?: any;
     tenantId: string;
@@ -44,18 +22,12 @@ export interface Order {
     assignedTo?: string;
     leadId?: string;
     validUntil?: string;
-
     // Legacy compat aliases
     clientName?: string;
     clientPhone?: string;
     clientEmail?: string;
     estimatedAmount?: number;
-    timeline?: Array<{
-        action: string;
-        summary: string;
-        timestamp: any;
-        actorId?: string;
-    }>;
+    timeline?: Array<{ action: string; summary: string; timestamp: any; actorId?: string }>;
 }
 
 export interface OrderStats {
@@ -66,31 +38,31 @@ export interface OrderStats {
     totalValue: number;
 }
 
-function mapDocToOrder(snap: DocumentSnapshot): Order {
-    const d = snap.data() ?? {};
+function mapRow(r: any, tenantId: string): Order {
+    const ci = r.customer_info || {};
+    const ps = r.project_summary || {};
     return {
-        id: snap.id,
-        customerName: d.customerName ?? undefined,
-        customerPhone: d.customerPhone ?? undefined,
-        customerEmail: d.customerEmail ?? undefined,
-        customerCity: d.customerCity ?? undefined,
-        segment: d.segment ?? undefined,
-        plan: d.plan ?? undefined,
-        carpetArea: d.carpetArea ?? undefined,
-        lineItems: d.lineItems ?? [],
-        totalAmount: d.totalAmount ?? undefined,
-        status: d.status || "draft",
-        createdAt: d.createdAt ?? undefined,
-        tenantId: d.tenantId ?? "",
-        pdfUrl: d.pdfUrl ?? undefined,
-        assignedTo: d.assignedTo ?? undefined,
-        leadId: d.leadId ?? undefined,
-        validUntil: d.validUntil ?? undefined,
-        // Legacy compat
-        clientName: d.customerName ?? undefined,
-        clientPhone: d.customerPhone ?? undefined,
-        clientEmail: d.customerEmail ?? undefined,
-        estimatedAmount: d.totalAmount ?? undefined,
+        id: r.id,
+        customerName: ci.name ?? undefined,
+        customerPhone: ci.phone ?? undefined,
+        customerEmail: ci.email ?? undefined,
+        customerCity: ci.city ?? undefined,
+        segment: ps.segment ?? r.segment ?? undefined,
+        plan: ps.plan ?? r.plan ?? undefined,
+        carpetArea: ps.carpetArea ?? undefined,
+        lineItems: r.line_items ?? [],
+        totalAmount: r.total_amount ?? undefined,
+        status: r.status || "draft",
+        createdAt: r.created_at ?? undefined,
+        tenantId,
+        pdfUrl: r.pdf_url ?? undefined,
+        assignedTo: r.assigned_to ?? undefined,
+        leadId: r.lead_id ?? undefined,
+        validUntil: r.valid_until ?? undefined,
+        clientName: ci.name ?? undefined,
+        clientPhone: ci.phone ?? undefined,
+        clientEmail: ci.email ?? undefined,
+        estimatedAmount: r.total_amount ?? undefined,
         timeline: [],
     };
 }
@@ -98,22 +70,18 @@ function mapDocToOrder(snap: DocumentSnapshot): Order {
 export function useOrders(tenantId: string | null, storeId?: string | null) {
     const queryClient = useQueryClient();
     const qk = ["orders", tenantId, storeId] as const;
-    const db = getDb();
 
-    const collectionRef = useMemo(
-        () =>
-            query(
-                collection(db, `tenants/${tenantId}/estimates`),
-                orderBy("createdAt", "desc"),
-                limit(200)
-            ),
-        [db, tenantId]
-    );
-
-    const { data: orders = [], isLoading: loading } = useFirestoreQuery<Order>({
+    const { data: orders = [], isLoading: loading } = useQuery({
         queryKey: qk,
-        collectionRef,
-        mapDoc: mapDocToOrder,
+        queryFn: async () => {
+            const { data } = await getSupabase()
+                .from("estimates")
+                .select("id,customer_info,project_summary,total_amount,status,created_at,pdf_url,assigned_to,lead_id")
+                .eq("tenant_id", tenantId!)
+                .order("created_at", { ascending: false })
+                .limit(200);
+            return (data || []).map((r) => mapRow(r, tenantId!));
+        },
         enabled: !!tenantId,
     });
 
@@ -122,7 +90,6 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
         [queryClient, qk]
     );
 
-    // Derive stats from orders via useMemo instead of separate useState
     const stats: OrderStats = useMemo(() => {
         const draft = orders.filter((o) => o.status === "draft").length;
         const sent = orders.filter((o) => o.status === "sent").length;
@@ -136,23 +103,12 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
         async (orderId: string, status: "draft" | "sent" | "approved" | "rejected") => {
             if (!tenantId) return false;
             try {
-                // Atomic: estimate update + activity log
-                const batch = writeBatch(db);
-                batch.update(
-                    doc(db, `tenants/${tenantId}/estimates`, orderId),
-                    { status }
-                );
-                const logRef = doc(collection(db, `tenants/${tenantId}/activityLogs`));
-                batch.set(logRef, {
-                    tenantId,
-                    entityType: "estimate",
-                    entityId: orderId,
-                    action: "status_changed",
-                    summary: `Order status updated to ${status}`,
-                    createdAt: serverTimestamp(),
-                });
-                await batch.commit();
-
+                const { error } = await getSupabase()
+                    .from("estimates")
+                    .update({ status })
+                    .eq("id", orderId)
+                    .eq("tenant_id", tenantId);
+                if (error) throw error;
                 invalidate();
                 return true;
             } catch (error) {
@@ -160,7 +116,7 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
                 return false;
             }
         },
-        [db, tenantId, invalidate]
+        [tenantId, invalidate]
     );
 
     const updateOrderDetails = useCallback(
@@ -168,33 +124,16 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
             if (!tenantId) return false;
             try {
                 const dbUpdates: Record<string, any> = {};
-
-                for (const [key, value] of Object.entries(updates)) {
-                    if (key === "id" || key === "timeline") continue;
-                    // Skip legacy alias fields to avoid duplication
-                    if (key === "clientName" || key === "clientPhone" || key === "clientEmail" || key === "estimatedAmount") continue;
-                    dbUpdates[key] = value;
-                }
-
-                await updateDoc(
-                    doc(db, `tenants/${tenantId}/estimates`, orderId),
-                    dbUpdates
-                );
-
-                if (updates.assignedTo) {
-                    await addDoc(
-                        collection(db, `tenants/${tenantId}/activityLogs`),
-                        {
-                            tenantId,
-                            entityType: "estimate",
-                            entityId: orderId,
-                            action: "assigned",
-                            summary: `Order assigned`,
-                            createdAt: serverTimestamp(),
-                        }
-                    );
-                }
-
+                if (updates.assignedTo !== undefined) dbUpdates.assigned_to = updates.assignedTo;
+                if (updates.status !== undefined) dbUpdates.status = updates.status;
+                if (updates.pdfUrl !== undefined) dbUpdates.pdf_url = updates.pdfUrl;
+                if (updates.totalAmount !== undefined) dbUpdates.total_amount = updates.totalAmount;
+                const { error } = await getSupabase()
+                    .from("estimates")
+                    .update(dbUpdates)
+                    .eq("id", orderId)
+                    .eq("tenant_id", tenantId);
+                if (error) throw error;
                 invalidate();
                 return true;
             } catch (error) {
@@ -202,7 +141,7 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
                 return false;
             }
         },
-        [db, tenantId, invalidate]
+        [tenantId, invalidate]
     );
 
     return { orders, stats, loading, updateOrderStatus, updateOrderDetails };

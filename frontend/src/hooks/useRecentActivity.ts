@@ -1,52 +1,50 @@
 "use client";
 
-import { useMemo } from "react";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  query,
-  orderBy,
-  limit as firestoreLimit,
-} from "firebase/firestore";
-import { Activity, formatRelativeTime } from "@/lib/firestoreHelpers";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 
-export interface ActivityWithTime extends Activity {
+export interface ActivityWithTime {
+  id: string;
+  type: string;
+  description: string;
+  tenantId?: string;
+  tenantName?: string;
+  createdAt: string;
+  metadata?: any;
   relativeTime: string;
 }
 
-function mapDocToActivity(snap: any): ActivityWithTime {
-  const data = snap.data() || {};
-  const createdAt = data.createdAt || data.created_at || "";
-  return {
-    id: snap.id,
-    type: data.type || "signup",
-    description: data.description || "",
-    tenantId: data.tenantId || data.tenant_id,
-    tenantName: data.tenantName || data.tenant_name,
-    createdAt,
-    metadata: data.metadata,
-    relativeTime: createdAt ? formatRelativeTime(createdAt) : "Unknown",
-  };
+function formatRelativeTime(ts: string): string {
+  if (!ts) return "Unknown";
+  const diff = Date.now() - new Date(ts).getTime();
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
 }
 
 export function useRecentActivity(maxItems: number = 10) {
-  const db = getDb();
-
-  const activitiesQuery = useMemo(
-    () =>
-      query(
-        collection(db, "activities"),
-        orderBy("createdAt", "desc"),
-        firestoreLimit(maxItems)
-      ),
-    [db, maxItems]
-  );
-
-  const { data: activities = [], isLoading: loading } = useFirestoreQuery<ActivityWithTime>({
+  const { data: activities = [], isLoading: loading } = useQuery({
     queryKey: ["recent-activities", maxItems],
-    collectionRef: activitiesQuery,
-    mapDoc: mapDocToActivity,
+    queryFn: async () => {
+      const { data } = await getSupabase()
+        .from("activities")
+        .select("id,type,description,tenant_id,created_at,metadata")
+        .order("created_at", { ascending: false })
+        .limit(maxItems);
+      return (data || []).map((r: any): ActivityWithTime => ({
+        id: r.id,
+        type: r.type || "event",
+        description: r.description || "",
+        tenantId: r.tenant_id,
+        createdAt: r.created_at,
+        metadata: r.metadata,
+        relativeTime: formatRelativeTime(r.created_at),
+      }));
+    },
+    staleTime: 30_000,
   });
 
   return { activities, loading };

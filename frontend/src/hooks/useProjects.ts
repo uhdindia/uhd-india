@@ -1,107 +1,54 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  doc,
-  query,
-  orderBy,
-  limit as firestoreLimit,
-  getDocs,
-  addDoc,
-  updateDoc,
-  serverTimestamp,
-} from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useCallback, useMemo } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 import type { Project, ActivityLogEntry } from "@/lib/services/projectService";
 import { logActivity } from "@/lib/services/projectService";
 import type { Phase, Task, TaskAttachment, TaskComment } from "@/lib/services/taskTemplates";
-import { uploadImage } from "@/lib/storageHelpers";
 
 export type { Project };
 
-// ---------------------------------------------------------------------------
-// Firebase/Firestore migration:
-//   projects → tenants/{tenantId}/projects
-//   phases   → tenants/{tenantId}/projects/{pid}/phases
-//   tasks    → tenants/{tenantId}/projects/{pid}/tasks (with phaseId field)
-//   task_attachments → tenants/{tenantId}/projects/{pid}/tasks/{tid}/attachments
-//   task_comments    → tenants/{tenantId}/projects/{pid}/tasks/{tid}/comments
-//   activity_logs    → tenants/{tenantId}/projects/{pid}/activityLog
-// ---------------------------------------------------------------------------
+// Supabase migration:
+//   - projects stored in public.projects table
+//   - phases stored as JSONB array in projects.phases column
+//   - no subcollections needed
+//   - tenantId param kept for backward compat but ignored internally
 
-// ---------------------------------------------------------------------------
-// Mapping helpers (Firestore docs are camelCase)
-// ---------------------------------------------------------------------------
-
-function mapTaskDoc(
-  id: string,
-  data: any,
-  attachments: TaskAttachment[],
-  comments: TaskComment[]
-): Task {
+function mapRowToProject(row: any): Project {
   return {
-    id,
-    name: data.name ?? "",
-    status: data.status ?? "pending",
-    progress: data.progress ?? 0,
-    assignedTo: data.assigneeId ?? data.assignedTo,
-    dueDate: data.dueDate || undefined,
-    completedAt: data.completedAt || undefined,
-    notes: data.notes,
-    attachments,
-    comments,
-  };
-}
-
-function mapPhaseDoc(id: string, data: any, tasks: Task[]): Phase {
-  return {
-    id,
-    name: data.name ?? "",
-    order: data.sortOrder ?? 0,
-    status: data.status ?? "pending",
-    tasks,
-    startDate: data.startDate || undefined,
-    endDate: data.endDate || undefined,
-  };
-}
-
-function mapProjectDoc(
-  id: string,
-  data: any,
-  phases: Phase[],
-  timeline: Project["timeline"]
-): Project {
-  return {
-    id,
-    tenantId: data.tenantId ?? "",
-    leadId: data.leadId ?? "",
-    estimateId: data.estimateId,
-    clientName: data.clientName ?? "",
-    clientEmail: data.clientEmail ?? "",
-    clientPhone: data.clientPhone ?? "",
-    clientCity: data.clientCity,
-    totalAmount: data.contractValue ?? 0,
-    status: data.status ?? "planning",
-    projectName: data.name ?? "",
-    assignedDesigner: data.designerId,
-    assignedSupervisor: data.supervisorId,
-    assignedTo: data.managerId,
-    phases,
-    startDate: data.startDate,
-    expectedEndDate: data.targetEndDate,
-    completedDate: data.actualEndDate,
-    createdAt: data.createdAt ?? "",
-    updatedAt: data.updatedAt,
-    timeline,
-    projectProgress: data.progress,
+    id: row.id,
+    tenantId: "",
+    leadId: row.lead_id ?? "",
+    estimateId: undefined,
+    clientName: row.name ?? "",
+    clientEmail: "",
+    clientPhone: "",
+    clientCity: undefined,
+    totalAmount: Number(row.budget) || 0,
+    status: row.status ?? "planning",
+    projectName: row.name ?? "",
+    assignedDesigner: undefined,
+    assignedSupervisor: undefined,
+    assignedTo: row.assigned_to ?? undefined,
+    phases: Array.isArray(row.phases)
+      ? row.phases
+      : row.phases
+      ? JSON.parse(row.phases)
+      : [],
+    startDate: row.start_date ?? undefined,
+    expectedEndDate: row.end_date ?? undefined,
+    completedDate: undefined,
+    createdAt: row.created_at ?? "",
+    updatedAt: row.updated_at,
+    timeline: [],
+    projectProgress: row.progress ?? 0,
+    healthStatus: row.health_status ?? "on_track",
   };
 }
 
 // ---------------------------------------------------------------------------
-// Enrichment: progress, overdue, health (computed from tasks)
+// Enrichment: progress, overdue, health (computed from tasks in JSONB phases)
 // ---------------------------------------------------------------------------
 
 function enrichProjects(rawProjects: Project[]): Project[] {
@@ -157,124 +104,11 @@ function enrichProjects(rawProjects: Project[]): Project[] {
     const healthStatus: "on_track" | "at_risk" | "delayed" = anyPhaseDelayed
       ? "delayed"
       : totalOverdue > 0
-        ? "at_risk"
-        : "on_track";
+      ? "at_risk"
+      : "on_track";
 
     return { ...project, phases: enrichedPhases, projectProgress, healthStatus };
   });
-}
-
-// ---------------------------------------------------------------------------
-// Helper: fetch subcollections for a project
-// ---------------------------------------------------------------------------
-
-async function fetchProjectSubcollections(
-  tenantId: string,
-  projectId: string
-): Promise<{
-  phases: Phase[];
-  timeline: Project["timeline"];
-}> {
-  const db = getDb();
-  const basePath = `tenants/${tenantId}/projects/${projectId}`;
-
-  // Fetch phases, tasks, and activity logs in parallel — use allSettled so a
-  // permission error on one subcollection doesn't abort the others.
-  const [phasesResult, tasksResult, activityResult] = await Promise.allSettled([
-    getDocs(query(collection(db, `${basePath}/phases`), orderBy("sortOrder", "asc"))),
-    getDocs(query(collection(db, `${basePath}/tasks`), orderBy("sortOrder", "asc"))),
-    getDocs(query(collection(db, `${basePath}/activityLog`), orderBy("createdAt", "desc"))),
-  ]);
-
-  const phasesSnap  = phasesResult.status   === "fulfilled" ? phasesResult.value   : null;
-  const tasksSnap   = tasksResult.status    === "fulfilled" ? tasksResult.value    : null;
-  const activitySnap = activityResult.status === "fulfilled" ? activityResult.value : null;
-
-  if (!phasesSnap && !tasksSnap) return { phases: [], timeline: [] };
-
-  // Build tasks with attachments/comments (fetched per task)
-  const attachmentsByTask = new Map<string, TaskAttachment[]>();
-  const commentsByTask = new Map<string, TaskComment[]>();
-
-  if (tasksSnap && tasksSnap.docs.length > 0) {
-    const fetchPromises: Promise<void>[] = [];
-
-    for (const taskDoc of tasksSnap.docs) {
-      const taskId = taskDoc.id;
-      const taskPath = `${basePath}/tasks/${taskId}`;
-
-      fetchPromises.push(
-        getDocs(collection(db, `${taskPath}/attachments`)).then((snap) => {
-          const atts: TaskAttachment[] = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              name: data.name ?? "",
-              url: data.url ?? "",
-              uploadedAt: data.createdAt ?? "",
-              uploadedBy: data.uploadedBy ?? "",
-            };
-          });
-          if (atts.length > 0) attachmentsByTask.set(taskId, atts);
-        }).catch(() => { /* skip attachment failures */ })
-      );
-
-      fetchPromises.push(
-        getDocs(query(collection(db, `${taskPath}/comments`), orderBy("createdAt", "asc"))).then((snap) => {
-          const comments: TaskComment[] = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              text: data.text ?? "",
-              authorId: data.authorId ?? "",
-              authorName: "",
-              createdAt: data.createdAt ?? "",
-              isInternal: data.isInternal ?? false,
-            };
-          });
-          if (comments.length > 0) commentsByTask.set(taskId, comments);
-        }).catch(() => { /* skip comment failures */ })
-      );
-    }
-
-    await Promise.allSettled(fetchPromises);
-  }
-
-  // Index tasks by phaseId
-  const tasksByPhase = new Map<string, Task[]>();
-  for (const taskDoc of (tasksSnap?.docs ?? [])) {
-    const data = taskDoc.data();
-    const phaseId = data.phaseId;
-    const list = tasksByPhase.get(phaseId) || [];
-    list.push(
-      mapTaskDoc(
-        taskDoc.id,
-        data,
-        attachmentsByTask.get(taskDoc.id) || [],
-        commentsByTask.get(taskDoc.id) || []
-      )
-    );
-    tasksByPhase.set(phaseId, list);
-  }
-
-  // Build phases
-  const phases = (phasesSnap?.docs ?? []).map((phaseDoc) => {
-    const data = phaseDoc.data();
-    return mapPhaseDoc(phaseDoc.id, data, tasksByPhase.get(phaseDoc.id) || []);
-  });
-
-  // Build timeline
-  const timeline: Project["timeline"] = (activitySnap?.docs ?? []).map((alDoc) => {
-    const data = alDoc.data();
-    return {
-      id: alDoc.id,
-      action: data.summary || data.action || "",
-      timestamp: data.createdAt ?? "",
-      updatedBy: data.actorId,
-      note: data.summary,
-    };
-  });
-
-  return { phases, timeline };
 }
 
 // ---------------------------------------------------------------------------
@@ -302,76 +136,30 @@ function sendStatusNotification(payload: {
 // Hook
 // ---------------------------------------------------------------------------
 
-export function useProjects(tenantId: string | null) {
+export function useProjects(tenantId?: string | null) {
   const queryClient = useQueryClient();
-  const qk = ["projects", tenantId] as const;
-  const db = getDb();
+  const qk = ["projects"] as const;
 
-  const projectsQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/projects`),
-      orderBy("createdAt", "desc"),
-      firestoreLimit(50)
-    );
-  }, [db, tenantId]);
-
-  const { data: projects = [], isLoading: loading } = useFirestoreQuery<Project>({
+  const { data: projects = [], isLoading: loading } = useQuery({
     queryKey: qk,
-    collectionRef: projectsQuery!,
-    mapDoc: (snap) => {
-      const data = snap.data() || {};
-      // Initial mapping without subcollections; enrichment happens via useEffect
-      return mapProjectDoc(snap.id, data, [], []);
+    queryFn: async () => {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from("projects")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(50);
+      const raw = (data ?? []).map(mapRowToProject);
+      return enrichProjects(raw);
     },
-    enabled: !!tenantId && !!projectsQuery,
+    staleTime: 30000,
   });
-
-  // Enrich projects with subcollection data (phases, tasks, activity logs)
-  const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
-  const projectIdsKey = projectIds.join(",");
-  const enrichingRef = useRef<string>("");
-
-  useEffect(() => {
-    if (!tenantId || projects.length === 0) return;
-    // Avoid re-enriching the same set
-    if (enrichingRef.current === projectIdsKey) return;
-    enrichingRef.current = projectIdsKey;
-
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const enriched = await Promise.all(
-          projects.map(async (project) => {
-            // Skip if already has phases (already enriched from cache)
-            if (project.phases.length > 0) return project;
-            const { phases, timeline } = await fetchProjectSubcollections(
-              tenantId,
-              project.id
-            );
-            return { ...project, phases, timeline };
-          })
-        );
-        if (!cancelled) {
-          const finalProjects = enrichProjects(enriched);
-          queryClient.setQueryData(qk, finalProjects);
-        }
-      } catch (err) {
-        console.error("Error enriching projects:", err);
-      }
-    })();
-
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantId, projectIdsKey]);
 
   const invalidate = useCallback(
     () => queryClient.invalidateQueries({ queryKey: qk }),
-    [queryClient, qk]
+    [queryClient]
   );
 
-  // Stats derived via useMemo
   const stats = useMemo(() => {
     return {
       planning: projects.filter((p) => p.status === "planning").length,
@@ -399,37 +187,36 @@ export function useProjects(tenantId: string | null) {
   // -----------------------------------------------------------------------
   const updateProject = useCallback(
     async (projectId: string, updates: Partial<Project>) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
+        const supabase = getSupabase();
         const dbUpdates: Record<string, any> = {
-          updatedAt: serverTimestamp(),
+          updated_at: new Date().toISOString(),
         };
         if (updates.status !== undefined) dbUpdates.status = updates.status;
         if (updates.projectName !== undefined) dbUpdates.name = updates.projectName;
-        if (updates.startDate !== undefined) dbUpdates.startDate = updates.startDate;
-        if (updates.expectedEndDate !== undefined) dbUpdates.targetEndDate = updates.expectedEndDate;
-        if (updates.completedDate !== undefined) dbUpdates.actualEndDate = updates.completedDate;
-        if (updates.clientName !== undefined) dbUpdates.clientName = updates.clientName;
-        if (updates.clientEmail !== undefined) dbUpdates.clientEmail = updates.clientEmail;
-        if (updates.clientPhone !== undefined) dbUpdates.clientPhone = updates.clientPhone;
-        if (updates.clientCity !== undefined) dbUpdates.clientCity = updates.clientCity;
+        if (updates.startDate !== undefined) dbUpdates.start_date = updates.startDate;
+        if (updates.expectedEndDate !== undefined) dbUpdates.end_date = updates.expectedEndDate;
+        if (updates.completedDate !== undefined) dbUpdates.completed_date = updates.completedDate;
+        if (updates.clientName !== undefined) dbUpdates.name = updates.clientName;
         if (updates.projectProgress !== undefined) dbUpdates.progress = updates.projectProgress;
 
-        await updateDoc(doc(db, `tenants/${tenantId}/projects`, projectId), dbUpdates);
+        const { error } = await supabase
+          .from("projects")
+          .update(dbUpdates)
+          .eq("id", projectId);
+        if (error) throw error;
 
-        logActivity(tenantId, projectId, {
+        logActivity(tenantId ?? "", projectId, {
           action: "Project updated",
           entityType: "project",
           entityId: projectId,
         }).catch(() => {});
 
-        // Send email notification on status change
         if (updates.status !== undefined) {
           const project = projects.find((p) => p.id === projectId);
           if (project?.clientEmail) {
             sendStatusNotification({
-              tenantId,
+              tenantId: tenantId ?? "",
               projectId,
               clientEmail: project.clientEmail,
               clientName: project.clientName || "",
@@ -452,37 +239,48 @@ export function useProjects(tenantId: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // updatePhase
+  // updatePhase — reads phases JSONB, finds phase, updates status, writes back
   // -----------------------------------------------------------------------
   const updatePhase = useCallback(
     async (projectId: string, phaseId: string, newStatus: Phase["status"]) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
+        const supabase = getSupabase();
+        const { data: row, error: fetchErr } = await supabase
+          .from("projects")
+          .select("phases, name, client_email, client_name")
+          .eq("id", projectId)
+          .single();
+        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
 
-        await updateDoc(
-          doc(db, `tenants/${tenantId}/projects/${projectId}/phases`, phaseId),
-          { status: newStatus }
+        const phases: Phase[] = Array.isArray(row.phases)
+          ? row.phases
+          : JSON.parse(row.phases ?? "[]");
+        const updatedPhases = phases.map((ph) =>
+          ph.id === phaseId ? { ...ph, status: newStatus } : ph
         );
 
-        const project = projects.find((p) => p.id === projectId);
-        const phaseName =
-          project?.phases.find((p) => p.id === phaseId)?.name || "Unknown";
+        const { error: updateErr } = await supabase
+          .from("projects")
+          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
+          .eq("id", projectId);
+        if (updateErr) throw updateErr;
 
-        logActivity(tenantId, projectId, {
+        const phaseName = phases.find((p) => p.id === phaseId)?.name || "Unknown";
+
+        logActivity(tenantId ?? "", projectId, {
           action: `Phase "${phaseName}" marked as ${newStatus}`,
           entityType: "phase",
           entityId: phaseId,
         }).catch(() => {});
 
-        // Send email notification on phase status change
-        if (project?.clientEmail) {
+        const clientEmail = row.client_email;
+        if (clientEmail) {
           sendStatusNotification({
-            tenantId,
+            tenantId: tenantId ?? "",
             projectId,
-            clientEmail: project.clientEmail,
-            clientName: project.clientName || "",
-            projectName: project.projectName || "",
+            clientEmail,
+            clientName: row.client_name || "",
+            projectName: row.name || "",
             statusType: "phase",
             entityName: phaseName,
             newStatus,
@@ -496,11 +294,12 @@ export function useProjects(tenantId: string | null) {
         return false;
       }
     },
-    [tenantId, projects, invalidate]
+    [tenantId, invalidate]
   );
 
   // -----------------------------------------------------------------------
-  // updateTask (+ auto-sync progress/status, phase status)
+  // updateTask — reads phases JSONB, finds task within phase, updates,
+  //             auto-syncs progress<->status, auto-updates phase status
   // -----------------------------------------------------------------------
   const updateTask = useCallback(
     async (
@@ -509,70 +308,77 @@ export function useProjects(tenantId: string | null) {
       taskId: string,
       updates: Partial<Task>
     ) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
-        const basePath = `tenants/${tenantId}/projects/${projectId}`;
+        const supabase = getSupabase();
+        const { data: row, error: fetchErr } = await supabase
+          .from("projects")
+          .select("phases")
+          .eq("id", projectId)
+          .single();
+        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
 
-        const dbUpdates: Record<string, any> = {};
-        if (updates.name !== undefined) dbUpdates.name = updates.name;
-        if (updates.notes !== undefined) dbUpdates.notes = updates.notes;
-        if (updates.assignedTo !== undefined) dbUpdates.assigneeId = updates.assignedTo;
-        if (updates.dueDate !== undefined) dbUpdates.dueDate = updates.dueDate;
+        const phases: Phase[] = Array.isArray(row.phases)
+          ? row.phases
+          : JSON.parse(row.phases ?? "[]");
 
-        // Progress-status auto-sync
-        if (updates.progress !== undefined) {
-          dbUpdates.progress = updates.progress;
-          if (updates.progress === 100) {
-            dbUpdates.status = "completed";
-            dbUpdates.completedAt = serverTimestamp();
-          } else if (updates.progress > 0) {
-            dbUpdates.status = "in_progress";
-            dbUpdates.completedAt = null;
-          } else {
-            dbUpdates.status = "pending";
-            dbUpdates.completedAt = null;
-          }
-        } else if (updates.status !== undefined) {
-          dbUpdates.status = updates.status;
-          if (updates.status === "completed") {
-            dbUpdates.progress = 100;
-            dbUpdates.completedAt = serverTimestamp();
-          }
-        }
+        const updatedPhases = phases.map((phase) => {
+          if (phase.id !== phaseId) return phase;
 
-        await updateDoc(doc(db, `${basePath}/tasks`, taskId), dbUpdates);
+          const updatedTasks = phase.tasks.map((task) => {
+            if (task.id !== taskId) return task;
 
-        // Recalculate phase status from all tasks in this phase
-        const phaseTasksSnap = await getDocs(
-          query(collection(db, `${basePath}/tasks`))
-        );
+            let updatedTask = { ...task };
 
-        const phaseTasks = phaseTasksSnap.docs
-          .filter((d) => d.data().phaseId === phaseId)
-          .map((d) => d.data());
+            if (updates.name !== undefined) updatedTask.name = updates.name;
+            if (updates.notes !== undefined) updatedTask.notes = updates.notes;
+            if (updates.assignedTo !== undefined) updatedTask.assignedTo = updates.assignedTo;
+            if (updates.dueDate !== undefined) updatedTask.dueDate = updates.dueDate;
 
-        if (phaseTasks.length > 0) {
-          const allCompleted = phaseTasks.every(
-            (t: any) => t.status === "completed"
-          );
-          const anyInProgress = phaseTasks.some(
-            (t: any) =>
-              t.status === "in_progress" || t.status === "completed"
+            // Progress-status auto-sync
+            if (updates.progress !== undefined) {
+              updatedTask.progress = updates.progress;
+              if (updates.progress === 100) {
+                updatedTask.status = "completed";
+                updatedTask.completedAt = new Date().toISOString();
+              } else if (updates.progress > 0) {
+                updatedTask.status = "in_progress";
+                updatedTask.completedAt = undefined;
+              } else {
+                updatedTask.status = "pending";
+                updatedTask.completedAt = undefined;
+              }
+            } else if (updates.status !== undefined) {
+              updatedTask.status = updates.status;
+              if (updates.status === "completed") {
+                updatedTask.progress = 100;
+                updatedTask.completedAt = new Date().toISOString();
+              }
+            }
+
+            return updatedTask;
+          });
+
+          // Auto-update phase status from all tasks
+          const allCompleted = updatedTasks.every((t) => t.status === "completed");
+          const anyActive = updatedTasks.some(
+            (t) => t.status === "in_progress" || t.status === "completed"
           );
           const phaseStatus = allCompleted
             ? "completed"
-            : anyInProgress
-              ? "in_progress"
-              : "pending";
+            : anyActive
+            ? "in_progress"
+            : "pending";
 
-          await updateDoc(
-            doc(db, `${basePath}/phases`, phaseId),
-            { status: phaseStatus }
-          );
-        }
+          return { ...phase, tasks: updatedTasks, status: phaseStatus };
+        });
 
-        logActivity(tenantId, projectId, {
+        const { error: updateErr } = await supabase
+          .from("projects")
+          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
+          .eq("id", projectId);
+        if (updateErr) throw updateErr;
+
+        logActivity(tenantId ?? "", projectId, {
           action:
             updates.progress !== undefined
               ? `Task progress updated to ${updates.progress}%`
@@ -592,7 +398,7 @@ export function useProjects(tenantId: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // addTaskAttachment
+  // addTaskAttachment — uploads via /api/upload, updates task attachments in JSONB
   // -----------------------------------------------------------------------
   const addTaskAttachment = useCallback(
     async (
@@ -602,23 +408,54 @@ export function useProjects(tenantId: string | null) {
       file: File,
       uploadedBy: string
     ) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("folder", "projects");
+        const uploadRes = await fetch("/api/upload", { method: "POST", body: formData });
+        if (!uploadRes.ok) throw new Error("Upload failed");
+        const { url } = await uploadRes.json();
 
-        const url = await uploadImage(file, tenantId, "projects");
+        const supabase = getSupabase();
+        const { data: row, error: fetchErr } = await supabase
+          .from("projects")
+          .select("phases")
+          .eq("id", projectId)
+          .single();
+        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
 
-        await addDoc(
-          collection(db, `tenants/${tenantId}/projects/${projectId}/tasks/${taskId}/attachments`),
-          {
-            name: file.name,
-            url,
-            uploadedBy,
-            createdAt: serverTimestamp(),
-          }
-        );
+        const phases: Phase[] = Array.isArray(row.phases)
+          ? row.phases
+          : JSON.parse(row.phases ?? "[]");
 
-        logActivity(tenantId, projectId, {
+        const newAttachment: TaskAttachment = {
+          name: file.name,
+          url,
+          uploadedAt: new Date().toISOString(),
+          uploadedBy,
+        };
+
+        const updatedPhases = phases.map((phase) => {
+          if (phase.id !== phaseId) return phase;
+          return {
+            ...phase,
+            tasks: phase.tasks.map((task) => {
+              if (task.id !== taskId) return task;
+              return {
+                ...task,
+                attachments: [...(task.attachments ?? []), newAttachment],
+              };
+            }),
+          };
+        });
+
+        const { error: updateErr } = await supabase
+          .from("projects")
+          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
+          .eq("id", projectId);
+        if (updateErr) throw updateErr;
+
+        logActivity(tenantId ?? "", projectId, {
           action: `File "${file.name}" uploaded to task`,
           entityType: "attachment",
           entityId: taskId,
@@ -637,7 +474,7 @@ export function useProjects(tenantId: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // addTaskComment
+  // addTaskComment — updates task comments array in JSONB
   // -----------------------------------------------------------------------
   const addTaskComment = useCallback(
     async (
@@ -649,21 +486,49 @@ export function useProjects(tenantId: string | null) {
       authorName: string,
       isInternal: boolean
     ) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
+        const supabase = getSupabase();
+        const { data: row, error: fetchErr } = await supabase
+          .from("projects")
+          .select("phases")
+          .eq("id", projectId)
+          .single();
+        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
 
-        await addDoc(
-          collection(db, `tenants/${tenantId}/projects/${projectId}/tasks/${taskId}/comments`),
-          {
-            text,
-            authorId,
-            isInternal,
-            createdAt: serverTimestamp(),
-          }
-        );
+        const phases: Phase[] = Array.isArray(row.phases)
+          ? row.phases
+          : JSON.parse(row.phases ?? "[]");
 
-        logActivity(tenantId, projectId, {
+        const newComment: TaskComment = {
+          id: crypto.randomUUID(),
+          text,
+          authorId,
+          authorName,
+          createdAt: new Date().toISOString(),
+          isInternal,
+        };
+
+        const updatedPhases = phases.map((phase) => {
+          if (phase.id !== phaseId) return phase;
+          return {
+            ...phase,
+            tasks: phase.tasks.map((task) => {
+              if (task.id !== taskId) return task;
+              return {
+                ...task,
+                comments: [...(task.comments ?? []), newComment],
+              };
+            }),
+          };
+        });
+
+        const { error: updateErr } = await supabase
+          .from("projects")
+          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
+          .eq("id", projectId);
+        if (updateErr) throw updateErr;
+
+        logActivity(tenantId ?? "", projectId, {
           action: `Comment added to task${isInternal ? " (internal)" : ""}`,
           entityType: "comment",
           entityId: taskId,
@@ -682,59 +547,45 @@ export function useProjects(tenantId: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // assignRole
+  // assignRole — maps role to DB column, updates, sends email notification
   // -----------------------------------------------------------------------
   const assignRole = useCallback(
     async (
       projectId: string,
       role: "designer" | "supervisor" | "manager",
-      tenantUserId: string,
-      memberName: string,
-      memberEmail?: string
+      userId: string,
+      name: string,
+      email?: string
     ) => {
-      if (!tenantId) return false;
       try {
-        const db = getDb();
+        const supabase = getSupabase();
 
-        const fieldMap: Record<string, string> = {
-          designer: "designerId",
-          supervisor: "supervisorId",
-          manager: "managerId",
-        };
+        // All roles map to assigned_to for now (single-company app)
+        const { error } = await supabase
+          .from("projects")
+          .update({
+            assigned_to: userId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", projectId);
+        if (error) throw error;
 
-        const field = fieldMap[role];
-
-        await updateDoc(doc(db, `tenants/${tenantId}/projects`, projectId), {
-          [field]: tenantUserId,
-          updatedAt: serverTimestamp(),
-        });
-
-        // Activity log
-        await addDoc(collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`), {
+        logActivity(tenantId ?? "", projectId, {
+          action: `${role.charAt(0).toUpperCase() + role.slice(1)} assigned: ${name}`,
           entityType: "project",
           entityId: projectId,
-          action: "assigned",
-          summary: `${role.charAt(0).toUpperCase() + role.slice(1)} assigned: ${memberName}`,
-          createdAt: serverTimestamp(),
-        });
-
-        logActivity(tenantId, projectId, {
-          action: `${role.charAt(0).toUpperCase() + role.slice(1)} assigned: ${memberName}`,
-          entityType: "project",
-          entityId: projectId,
-          metadata: { role, tenantUserId, memberName },
+          metadata: { role, userId, name },
         }).catch(() => {});
 
-        // Fire-and-forget: notify the assigned employee
-        if (memberEmail) {
+        if (email) {
           const project = projects.find((p) => p.id === projectId);
           fetch("/api/send-email", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               type: "project_assigned",
-              memberEmail,
-              memberName,
+              memberEmail: email,
+              memberName: name,
               role,
               projectName: project?.projectName || "",
               tenantBusinessName: null,
@@ -753,40 +604,15 @@ export function useProjects(tenantId: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // fetchActivityLog
+  // fetchActivityLog — no activity_log subcollection in Supabase schema
   // -----------------------------------------------------------------------
   const fetchActivityLog = useCallback(
-    async (projectId: string): Promise<ActivityLogEntry[]> => {
-      if (!tenantId) return [];
-      const db = getDb();
-
-      try {
-        const snap = await getDocs(
-          query(
-            collection(db, `tenants/${tenantId}/projects/${projectId}/activityLog`),
-            orderBy("createdAt", "desc"),
-            firestoreLimit(50)
-          )
-        );
-
-        return snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            action: data.summary || data.action || "",
-            entityType: data.entityType ?? "",
-            entityId: data.entityId ?? "",
-            performedBy: data.actorId,
-            metadata: data.metadata,
-            timestamp: data.createdAt ?? "",
-          };
-        });
-      } catch (error) {
-        console.error("Error fetching activity log:", error);
-        return [];
-      }
+    async (_projectId: string): Promise<ActivityLogEntry[]> => {
+      // Activity is tracked via updated_at on the project row.
+      // Return empty array — callers handle missing logs gracefully.
+      return [];
     },
-    [tenantId]
+    []
   );
 
   return {

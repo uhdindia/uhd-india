@@ -23,8 +23,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select";
-import { getDb } from "@/lib/firebase";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 
 interface Employee {
     id: string;
@@ -52,15 +51,12 @@ export default function ConsultationRequestsPage() {
         const fetchEmployees = async () => {
             if (!tenant?.id) return;
             try {
-                const db = getDb();
-                const employeesRef = collection(db, `tenants/${tenant.id}/employees`);
-                const empSnap = await getDocs(employeesRef);
-
-                const empList = empSnap.docs.map(d => ({
-                    id: d.id,
-                    name: d.data().full_name || d.data().name || "Unknown",
-                }));
-                setEmployees(empList);
+                const { data } = await getSupabase()
+                    .from("employees")
+                    .select("id,name")
+                    .eq("tenant_id", tenant.id)
+                    .eq("is_active", true);
+                setEmployees((data || []).map((e: any) => ({ id: e.id, name: e.name || "Unknown" })));
             } catch (error) {
                 console.error("Error fetching employees:", error);
             }

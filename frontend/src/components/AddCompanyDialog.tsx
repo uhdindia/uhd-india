@@ -12,9 +12,8 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
-import { getFirebaseAuth } from "@/lib/firebase";
-import { createUserWithEmailAndPassword } from "firebase/auth";
-import { addDesigner, generateSlug } from "@/lib/firestoreHelpers";
+import { getSupabase } from "@/lib/supabase";
+import { generateSlug } from "@/lib/firestoreHelpers";
 import { validateTenantSlug } from "@/lib/reservedSlugs";
 
 interface AddCompanyDialogProps {
@@ -91,43 +90,53 @@ export function AddCompanyDialog({ open, onOpenChange }: AddCompanyDialogProps) 
                 return;
             }
 
-            let uid = "";
+            const supabase = getSupabase();
 
-            // Create Auth User via Firebase Auth if password provided
+            // Optionally create Supabase Auth user
+            let uid = "";
             if (formData.password) {
                 if (formData.password.length < 6) {
                     setError("Password must be at least 6 characters");
                     setLoading(false);
                     return;
                 }
-
-                try {
-                    const auth = getFirebaseAuth();
-                    const userCredential = await createUserWithEmailAndPassword(
-                        auth,
-                        formData.email,
-                        formData.password
-                    );
-                    uid = userCredential.user.uid;
-                } catch (authErr: any) {
-                    if (authErr.code === "auth/email-already-in-use") {
-                        setError("This email is already registered. You can still add the company record.");
-                        // Continue because maybe they just want to link the tenant record
-                    } else {
-                        throw authErr;
-                    }
+                // Use sign-up (admin creation via API is server-side only)
+                const { data: authData, error: authErr } = await supabase.auth.signUp({
+                    email: formData.email,
+                    password: formData.password,
+                });
+                if (authErr && !authErr.message.includes("already registered")) {
+                    throw authErr;
                 }
+                uid = authData?.user?.id ?? "";
             }
 
-            await addDesigner({
-                name: formData.businessName,
-                email: formData.email,
-                phone: formData.phone,
-                slug: formData.slug,
-                plan: formData.plan,
-                uid: uid,
-                status: formData.status
-            });
+            // Insert tenant record
+            const { data: tenant, error: tenantErr } = await supabase
+                .from("tenants")
+                .insert({
+                    name: formData.businessName,
+                    email: formData.email,
+                    phone: formData.phone || null,
+                    store_id: formData.slug,
+                    status: formData.status,
+                    owner_uid: uid || null,
+                    subscription: formData.plan,
+                })
+                .select("id")
+                .single();
+            if (tenantErr) throw tenantErr;
+
+            // Upsert user record if auth user was created
+            if (uid && tenant) {
+                await supabase.from("users").upsert({
+                    id: uid,
+                    email: formData.email,
+                    name: formData.name,
+                    role: "admin",
+                    tenant_id: tenant.id,
+                });
+            }
 
             // Reset form
             setFormData({

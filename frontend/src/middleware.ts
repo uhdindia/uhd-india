@@ -12,15 +12,6 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Extract tenant slug from the first path segment (path-based routing)
-  // e.g. /aviraj-interiors/about → slug = "aviraj-interiors"
-  const segments = pathname.split("/").filter(Boolean);
-  if (segments.length > 0) {
-    const response = NextResponse.next();
-    response.headers.set("x-tenant-slug", segments[0]);
-    return response;
-  }
-
   return NextResponse.next();
 }
 

@@ -1,93 +1,21 @@
-/**
- * Reserved slugs that cannot be used as tenant slugs.
- * These collide with platform routes and internal paths.
- */
 export const RESERVED_SLUGS = new Set([
-  // Platform auth routes
-  "login",
-  "signup",
-  "forgot-password",
-  "reset-password",
-  "logout",
-
-  // Platform admin
-  "admin",
-  "dashboard",
-  "super-admin",
-
-  // Platform pages
-  "pricing",
-  "about",
-  "contact",
-  "terms",
-  "privacy",
-  "help",
-  "support",
-
-  // Internal / technical
-  "api",
-  "_next",
-  "static",
-  "public",
-  "assets",
-  "favicon.ico",
-  "robots.txt",
-  "sitemap.xml",
-
-  // Employee routes
-  "employee-dashboard",
-  "employee-register",
-
-  // Common reserved words
-  "www",
-  "app",
-  "mail",
-  "blog",
-  "docs",
-  "status",
-  "cdn",
-  "media",
-  "null",
-  "undefined",
-  "test",
+  "admin", "api", "auth", "login", "logout", "signup", "register",
+  "dashboard", "settings", "profile", "account", "billing",
+  "www", "app", "static", "assets", "public", "media", "cdn",
+  "support", "help", "docs", "about", "contact", "pricing",
+  "blog", "careers", "terms", "privacy", "legal",
+  "sign", "estimate", "portfolio", "testimonials",
 ]);
 
 export function isReservedSlug(slug: string): boolean {
   return RESERVED_SLUGS.has(slug.toLowerCase());
 }
 
-export function validateTenantSlug(slug: string): {
-  valid: boolean;
-  reason?: string;
-} {
-  if (!slug || slug.trim().length === 0) {
-    return { valid: false, reason: "Slug cannot be empty" };
-  }
-
-  const trimmed = slug.trim().toLowerCase();
-
-  if (trimmed.length < 3) {
-    return { valid: false, reason: "Slug must be at least 3 characters" };
-  }
-
-  if (trimmed.length > 63) {
-    return { valid: false, reason: "Slug must be 63 characters or fewer" };
-  }
-
-  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(trimmed)) {
-    return {
-      valid: false,
-      reason:
-        "Slug must start and end with a letter or number, and contain only lowercase letters, numbers, and hyphens",
-    };
-  }
-
-  if (isReservedSlug(trimmed)) {
-    return {
-      valid: false,
-      reason: `"${trimmed}" is a reserved name and cannot be used as a slug`,
-    };
-  }
-
+export function validateTenantSlug(slug: string): { valid: boolean; error?: string; reason?: string } {
+  if (!slug) return { valid: false, error: "Slug is required", reason: "Slug is required" };
+  if (slug.length < 3) return { valid: false, error: "Slug must be at least 3 characters", reason: "Slug must be at least 3 characters" };
+  if (slug.length > 60) return { valid: false, error: "Slug must be at most 60 characters", reason: "Slug must be at most 60 characters" };
+  if (!/^[a-z0-9-]+$/.test(slug)) return { valid: false, error: "Slug may only contain lowercase letters, numbers, and hyphens", reason: "Slug may only contain lowercase letters, numbers, and hyphens" };
+  if (isReservedSlug(slug)) return { valid: false, error: "This name is reserved", reason: "This name is reserved" };
   return { valid: true };
 }

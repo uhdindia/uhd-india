@@ -6,8 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Loader2, CheckCircle2, Phone, Mail, User, MessageSquare } from "lucide-react";
-import { getDb } from "@/lib/firebase";
-import { collection, addDoc } from "firebase/firestore";
+import { getSupabase } from "@/lib/supabase";
 
 interface ConsultationFormProps {
     tenantId: string;
@@ -44,18 +43,16 @@ export default function ConsultationForm({ tenantId, customer, onSuccess }: Cons
         setIsSubmitting(true);
 
         try {
-            const db = getDb();
-            await addDoc(collection(db, `tenants/${tenantId}/consultations`), {
+            const { error } = await getSupabase().from("consultations").insert({
                 tenant_id: tenantId,
-                name: name,
+                client_name: name,
                 phone: phone,
                 email: email,
                 source: "website",
                 requirement: requirement,
                 status: "new",
-                customer_uid: customer?.uid || null,
-                created_at: new Date().toISOString(),
             });
+            if (error) throw error;
 
             setIsSuccess(true);
             if (onSuccess) onSuccess();

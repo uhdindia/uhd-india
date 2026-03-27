@@ -116,7 +116,7 @@ export default function TenantDashboardPage() {
     const stats = useTenantDashboard(tenantId);
     const { leads, stats: leadStats, loading: leadsLoading } = useLeads(tenantId);
     const { todayFollowUps, overdueFollowUps } = useFollowUps(tenantId);
-    const { firebaseUser } = useCurrentUser();
+    const { user: _currentUser } = useCurrentUser();
     const { stats: contractStats } = useContracts(tenantId);
     const router = useRouter();
 

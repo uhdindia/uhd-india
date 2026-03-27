@@ -1,16 +1,8 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getDb } from "@/lib/firebase";
-import {
-  collection,
-  query,
-  orderBy,
-  limit as firestoreLimit,
-  getDocs,
-} from "firebase/firestore";
-import { useFirestoreQuery } from "@/lib/firestoreQuery";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSupabase } from "@/lib/supabase";
 import {
   Invoice,
   AgingBucketLabel,
@@ -29,19 +21,14 @@ import {
 import type { Payment } from "@/lib/services/invoiceService";
 import type { VendorPayment } from "@/lib/services/vendorBillService";
 
-// =============================================================================
-// Firebase/Firestore migration:
-//   - invoices stored at tenants/{tenantId}/invoices
-//   - vendor bills stored at tenants/{tenantId}/vendorBills
-//   - balance is computed client-side (amount - paidAmount)
-//   - aging bucket computed client-side
-// =============================================================================
+// Supabase migration: invoices in public.invoices, vendor_bills in public.vendor_bills
+// tenantId param kept for backward compat but ignored internally
 
 export interface AgingBucket {
-  current: number;   // 0-30 days
-  thirtyOne: number; // 31-60 days
-  sixtyOne: number;  // 61-90 days
-  ninetyPlus: number; // 90+ days
+  current: number;
+  thirtyOne: number;
+  sixtyOne: number;
+  ninetyPlus: number;
 }
 
 export interface FinanceStats {
@@ -114,57 +101,47 @@ function computeAging(items: Array<{ amount: number; paidAmount: number; dueDate
       continue;
     }
     const daysOverdue = Math.floor((now - dueDateMs) / 86400000);
-    if (daysOverdue <= 30) bucket.current += outstanding;        // matches computeAgingBucket
-    else if (daysOverdue <= 60) bucket.thirtyOne += outstanding; // 31-60 days past due
-    else if (daysOverdue <= 90) bucket.sixtyOne += outstanding;  // 61-90 days past due
-    else bucket.ninetyPlus += outstanding;                       // 90+ days past due
+    if (daysOverdue <= 30) bucket.current += outstanding;
+    else if (daysOverdue <= 60) bucket.thirtyOne += outstanding;
+    else if (daysOverdue <= 90) bucket.sixtyOne += outstanding;
+    else bucket.ninetyPlus += outstanding;
   }
   return bucket;
 }
 
-export function useFinance(tenantId: string | null) {
+export function useFinance(tenantId?: string | null) {
   const queryClient = useQueryClient();
-  const qk = ["finance", tenantId] as const;
-  const db = getDb();
 
-  // Build Firestore queries for invoices and vendor bills
-  const invoicesQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/invoices`),
-      orderBy("createdAt", "desc"),
-      firestoreLimit(100)
-    );
-  }, [db, tenantId]);
-
-  const vendorBillsQuery = useMemo(() => {
-    if (!tenantId) return null;
-    return query(
-      collection(db, `tenants/${tenantId}/vendorBills`),
-      orderBy("createdAt", "desc"),
-      firestoreLimit(100)
-    );
-  }, [db, tenantId]);
-
-  // Fetch invoices
-  const { data: rawInvoices = [], isLoading: loadingInvoices } = useFirestoreQuery<Invoice>({
-    queryKey: ["finance-invoices", tenantId],
-    collectionRef: invoicesQuery!,
-    mapDoc: (snap) => mapRowToInvoice(snap.id, snap.data() || {}),
-    enabled: !!tenantId && !!invoicesQuery,
+  const { data: rawInvoices = [], isLoading: loadingInvoices } = useQuery({
+    queryKey: ["finance-invoices"],
+    queryFn: async () => {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from("invoices")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(100);
+      return (data ?? []).map((row) => mapRowToInvoice(row.id, row));
+    },
+    staleTime: 30000,
   });
 
-  // Fetch vendor bills
-  const { data: rawVendorBills = [], isLoading: loadingBills } = useFirestoreQuery<VendorBill>({
-    queryKey: ["finance-vendor-bills", tenantId],
-    collectionRef: vendorBillsQuery!,
-    mapDoc: (snap) => mapRowToVendorBill(snap.id, snap.data() || {}),
-    enabled: !!tenantId && !!vendorBillsQuery,
+  const { data: rawVendorBills = [], isLoading: loadingBills } = useQuery({
+    queryKey: ["finance-vendor-bills"],
+    queryFn: async () => {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from("vendor_bills")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(100);
+      return (data ?? []).map((row) => mapRowToVendorBill(row.id, row));
+    },
+    staleTime: 30000,
   });
 
   const loading = loadingInvoices || loadingBills;
 
-  // Enrich invoices and vendor bills with overdue status and aging buckets
   const invoices = useMemo(
     () => enrichAgingBucket(enrichOverdueStatus(rawInvoices, "overdue")),
     [rawInvoices]
@@ -175,15 +152,11 @@ export function useFinance(tenantId: string | null) {
     [rawVendorBills]
   );
 
-  const invalidate = useCallback(
-    () => {
-      queryClient.invalidateQueries({ queryKey: ["finance-invoices", tenantId] });
-      queryClient.invalidateQueries({ queryKey: ["finance-vendor-bills", tenantId] });
-    },
-    [queryClient, tenantId]
-  );
+  const invalidate = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ["finance-invoices"] });
+    queryClient.invalidateQueries({ queryKey: ["finance-vendor-bills"] });
+  }, [queryClient]);
 
-  // Finance stats
   const stats = useMemo<FinanceStats>(() => {
     const totalReceivable = invoices.reduce((s, i) => s + (i.amount - i.paidAmount), 0);
     const overdueReceivable = invoices
@@ -204,7 +177,6 @@ export function useFinance(tenantId: string | null) {
     };
   }, [invoices, vendorBills]);
 
-  // Per-project summary
   const getProjectFinanceSummary = useCallback(
     (projectId: string): ProjectFinanceSummary => {
       const projInvoices = invoices.filter((i) => i.projectId === projectId);
@@ -227,7 +199,6 @@ export function useFinance(tenantId: string | null) {
     [invoices, vendorBills]
   );
 
-  // Mutations
   const createInvoice = useCallback(
     async (data: {
       projectId: string;
@@ -238,8 +209,7 @@ export function useFinance(tenantId: string | null) {
       dueDate: Date;
       description?: string;
     }) => {
-      if (!tenantId) return;
-      await createInvoiceSvc(tenantId, data);
+      await createInvoiceSvc(tenantId ?? "", data);
       invalidate();
     },
     [tenantId, invalidate]
@@ -247,8 +217,7 @@ export function useFinance(tenantId: string | null) {
 
   const updateInvoiceStatus = useCallback(
     async (invoiceId: string, status: Invoice["status"]) => {
-      if (!tenantId) return;
-      await updateInvoice(tenantId, invoiceId, { status });
+      await updateInvoice(tenantId ?? "", invoiceId, { status });
       invalidate();
     },
     [tenantId, invalidate]
@@ -265,8 +234,7 @@ export function useFinance(tenantId: string | null) {
         createdBy?: string;
       }
     ) => {
-      if (!tenantId) return;
-      await addPaymentToInvoice(tenantId, invoiceId, payment);
+      await addPaymentToInvoice(tenantId ?? "", invoiceId, payment);
       invalidate();
     },
     [tenantId, invalidate]
@@ -280,8 +248,7 @@ export function useFinance(tenantId: string | null) {
       dueDate: Date;
       description?: string;
     }) => {
-      if (!tenantId) return;
-      await createVendorBillSvc(tenantId, data);
+      await createVendorBillSvc(tenantId ?? "", data);
       invalidate();
     },
     [tenantId, invalidate]
@@ -298,8 +265,7 @@ export function useFinance(tenantId: string | null) {
         createdBy?: string;
       }
     ) => {
-      if (!tenantId) return;
-      await addPaymentToVendorBill(tenantId, billId, payment);
+      await addPaymentToVendorBill(tenantId ?? "", billId, payment);
       invalidate();
     },
     [tenantId, invalidate]
@@ -307,13 +273,12 @@ export function useFinance(tenantId: string | null) {
 
   const sendPaymentReminder = useCallback(
     async (options?: { type?: "invoice" | "bill"; id?: string }) => {
-      if (!tenantId) return { success: false };
       try {
         const res = await fetch("/api/payment-reminders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            tenantId,
+            tenantId: tenantId ?? null,
             targetType: options?.type,
             targetId: options?.id,
           }),
