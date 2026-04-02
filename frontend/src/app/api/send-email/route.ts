@@ -8,17 +8,26 @@ export async function POST(req: NextRequest) {
     const rateLimitResponse = rateLimit(req, { max: 10, windowMs: 60_000, keyPrefix: "send-email" });
     if (rateLimitResponse) return rateLimitResponse;
 
+    if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) {
+        console.error("[send-email] Missing GMAIL_USER or GMAIL_APP_PASSWORD env vars");
+        return NextResponse.json(
+            { success: false, error: "Email service not configured" },
+            { status: 503 }
+        );
+    }
+
     const {
         type,
         name, email, phone,
         projectType, totalAmount,
+        plan, carpetArea,
         // tenantId, tenantEmail, tenantBusinessName come from constants
         // lead_won fields
         leadName, clientEmail, estimatedValue,
         // project_assigned fields
         memberEmail, memberName, role, projectName,
-        // contract fields
-        to, contractTitle, contractNumber, signingUrl, partyBName, signedAt,
+        // consultation fields
+        customerName, customerEmail, customerPhone, requirement,
     } = await req.json();
 
     const transporter = nodemailer.createTransport({
@@ -133,72 +142,6 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ success: true });
         }
 
-        // ── Contract signing request: sent to partyB ──
-        if (type === "contract_signing") {
-            const recipient = to || email;
-            if (!recipient) {
-                return NextResponse.json({ success: false, error: "Missing recipient email" }, { status: 400 });
-            }
-            await transporter.sendMail({
-                from: `"${businessName}" <${process.env.GMAIL_USER}>`,
-                to: recipient,
-                subject: `${businessName} — Please sign: ${contractTitle || "Contract"}`,
-                html: `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:32px;">
-                  <div style="background:linear-gradient(135deg,#0F172A,#1E293B);border-radius:12px;padding:24px;margin-bottom:24px;">
-                    <h2 style="color:#fff;margin:0;">Signature Requested</h2>
-                    <p style="color:#94A3B8;margin:8px 0 0;font-size:14px;">${businessName}</p>
-                  </div>
-                  <p style="color:#475569;font-size:16px;">Hi ${partyBName || "there"},</p>
-                  <p style="color:#475569;font-size:16px;">
-                    You have been sent a contract for review and signature:
-                  </p>
-                  <div style="background:#F8FAFC;border-radius:12px;padding:20px;margin:20px 0;">
-                    <p style="margin:0;color:#64748B;font-size:13px;text-transform:uppercase;letter-spacing:0.05em;">Contract</p>
-                    <p style="margin:6px 0 0;color:#0F172A;font-size:18px;font-weight:700;">${contractTitle || "—"}</p>
-                    <p style="margin:4px 0 0;color:#94A3B8;font-size:13px;font-family:monospace;">${contractNumber || ""}</p>
-                  </div>
-                  <a href="${signingUrl}" style="display:inline-block;background:#4B56D2;color:#fff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:700;font-size:15px;margin:8px 0;">
-                    Review &amp; Sign Contract →
-                  </a>
-                  <p style="color:#94A3B8;font-size:13px;margin-top:24px;">
-                    This signing link will expire in 7 days. If you did not expect this email, please disregard it.
-                  </p>
-                </div>`,
-            });
-            return NextResponse.json({ success: true });
-        }
-
-        // ── Contract signed: notify studio owner ──
-        if (type === "contract_signed") {
-            const ownerRecipient = tenantEmail || email;
-            if (ownerRecipient) {
-                const formattedSignedAt = signedAt
-                    ? new Date(signedAt).toLocaleString("en-IN")
-                    : new Date().toLocaleString("en-IN");
-                await transporter.sendMail({
-                    from: `"${businessName} — Contracts" <${process.env.GMAIL_USER}>`,
-                    to: ownerRecipient,
-                    subject: `Contract signed: ${contractTitle || "Contract"}`,
-                    html: `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:32px;">
-                      <div style="background:linear-gradient(135deg,#0F172A,#1E293B);border-radius:12px;padding:24px;margin-bottom:24px;">
-                        <h2 style="color:#fff;margin:0;">Contract Signed!</h2>
-                        <p style="color:#94A3B8;margin:8px 0 0;font-size:14px;">${businessName}</p>
-                      </div>
-                      <p style="color:#475569;font-size:16px;">
-                        <strong>${partyBName || "The counterparty"}</strong> has signed the contract:
-                      </p>
-                      <div style="background:#F8FAFC;border-radius:12px;padding:20px;margin:20px 0;">
-                        <p style="margin:0;color:#64748B;font-size:13px;text-transform:uppercase;letter-spacing:0.05em;">Contract</p>
-                        <p style="margin:6px 0 0;color:#0F172A;font-size:18px;font-weight:700;">${contractTitle || "—"}</p>
-                        <p style="margin:4px 0 0;color:#94A3B8;font-size:13px;">Signed at: ${formattedSignedAt}</p>
-                      </div>
-                      <p style="color:#475569;font-size:14px;">Log in to your Contracts dashboard to download the signed copy.</p>
-                    </div>`,
-                });
-            }
-            return NextResponse.json({ success: true });
-        }
-
         // ── Project assigned: notify employee ──
         if (type === "project_assigned") {
             if (!memberEmail) {
@@ -233,6 +176,62 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ success: true });
         }
 
+        // ── Consultation form submission notification ──
+        if (type === "consultation") {
+            const cName = customerName || name || "Customer";
+            const cEmail = customerEmail || email || "";
+            const cPhone = customerPhone || phone || "";
+            const cReq = requirement || "";
+
+            // Notify business owner
+            if (tenantEmail) {
+                await transporter.sendMail({
+                    from: `"${businessName} - Inquiries" <${process.env.GMAIL_USER}>`,
+                    to: tenantEmail,
+                    subject: `New Consultation Request: ${cName}`,
+                    html: `
+                        <div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:32px;">
+                            <div style="background:linear-gradient(135deg,#0F172A,#1E293B);border-radius:12px;padding:24px;margin-bottom:24px;">
+                                <h2 style="color:#fff;margin:0;">New Consultation Request</h2>
+                                <p style="color:#94A3B8;margin:8px 0 0;font-size:14px;">A visitor just submitted a contact form on your website.</p>
+                            </div>
+                            <table style="width:100%;border-collapse:collapse;">
+                                <tr><td style="padding:12px 0;color:#64748B;font-size:14px;width:140px;border-bottom:1px solid #F1F5F9;">Name</td><td style="padding:12px 0;color:#0F172A;font-weight:600;border-bottom:1px solid #F1F5F9;">${cName}</td></tr>
+                                <tr><td style="padding:12px 0;color:#64748B;font-size:14px;border-bottom:1px solid #F1F5F9;">Phone</td><td style="padding:12px 0;color:#0F172A;font-weight:600;border-bottom:1px solid #F1F5F9;">${cPhone || "—"}</td></tr>
+                                <tr><td style="padding:12px 0;color:#64748B;font-size:14px;border-bottom:1px solid #F1F5F9;">Email</td><td style="padding:12px 0;color:#0F172A;font-weight:600;border-bottom:1px solid #F1F5F9;">${cEmail || "—"}</td></tr>
+                                <tr><td style="padding:12px 0;color:#64748B;font-size:14px;">Message</td><td style="padding:12px 0;color:#0F172A;font-weight:600;">${cReq || "—"}</td></tr>
+                            </table>
+                        </div>
+                    `,
+                });
+            }
+
+            // Confirmation to the customer (if email provided)
+            if (cEmail) {
+                await transporter.sendMail({
+                    from: `"${businessName}" <${process.env.GMAIL_USER}>`,
+                    to: cEmail,
+                    subject: `We've received your request, ${cName}!`,
+                    html: `
+                        <div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:32px;">
+                            <div style="background:linear-gradient(135deg,#0F172A,#1E293B);border-radius:12px;padding:24px;margin-bottom:24px;text-align:center;">
+                                <h2 style="color:#fff;margin:0;">Thank You, ${cName}!</h2>
+                                <p style="color:#94A3B8;margin:8px 0 0;font-size:14px;">Your consultation request has been received.</p>
+                            </div>
+                            <p style="color:#475569;font-size:16px;line-height:1.6;">
+                                Our team will review your requirements and get back to you within <strong>24 hours</strong>.
+                            </p>
+                            <p style="color:#475569;font-size:14px;line-height:1.6;margin-top:24px;border-top:1px solid #F1F5F9;padding-top:16px;">
+                                — The ${businessName} Team
+                            </p>
+                        </div>
+                    `,
+                });
+            }
+
+            return NextResponse.json({ success: true });
+        }
+
         // ── Estimate confirmation + lead notification (default flow) ──
         if (!email || !name) {
             return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 });
@@ -240,31 +239,98 @@ export async function POST(req: NextRequest) {
         const formattedAmount = `₹ ${Number(totalAmount).toLocaleString("en-IN")}`;
 
         // 1. Estimate ready email → customer
+        const planLabel = plan ? String(plan) : "";
+        const areaLabel = carpetArea ? `${carpetArea} sq ft` : "";
+        const subheadParts = [projectType, planLabel ? `${planLabel} Plan` : "", areaLabel].filter(Boolean);
         await transporter.sendMail({
             from: `"${businessName}" <${process.env.GMAIL_USER}>`,
             to: email,
-            subject: "Your Interior Design Estimate is Ready!",
+            subject: `Your Interior Design Estimate is Ready — ${formattedAmount}`,
             html: `
-                <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 32px;">
-                    <h2 style="color: #0F172A;">Hi ${name},</h2>
-                    <p style="color: #475569; font-size: 16px;">
-                        Thank you for using our estimate tool! We've received your request for a
-                        <strong>${projectType}</strong> project.
+                <div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:32px;">
+
+                  <!-- Dark header banner -->
+                  <div style="background:linear-gradient(135deg,#0F172A,#1E293B);
+                              border-radius:16px;padding:36px 32px;margin-bottom:28px;text-align:center;">
+                    <p style="color:#94A3B8;margin:0 0 6px;font-size:12px;
+                               letter-spacing:0.1em;text-transform:uppercase;">${businessName}</p>
+                    <h1 style="color:#fff;margin:0;font-size:26px;font-weight:700;">
+                      Your Estimate is Ready, ${name}!
+                    </h1>
+                    <p style="color:#94A3B8;margin:12px 0 0;font-size:14px;">
+                      Here's a summary of your personalised interior design estimate.
                     </p>
-                    <div style="background: #F8FAFC; border-radius: 12px; padding: 24px; margin: 24px 0;">
-                        <p style="margin: 0; color: #64748B; font-size: 14px; text-transform: uppercase;
-                                   letter-spacing: 0.05em;">Estimated Cost</p>
-                        <p style="margin: 8px 0 0; color: #0F172A; font-size: 32px; font-weight: 700;">
-                            ${formattedAmount}
-                        </p>
-                    </div>
-                    <p style="color: #475569; font-size: 16px;">
-                        Our design team will review your requirements and get in touch with you shortly
-                        to discuss the next steps.
+                  </div>
+
+                  <!-- Big amount card -->
+                  <div style="background:#F8FAFC;border-radius:12px;padding:24px;
+                              margin-bottom:24px;text-align:center;border:1px solid #E2E8F0;">
+                    <p style="margin:0;color:#64748B;font-size:12px;
+                               text-transform:uppercase;letter-spacing:0.08em;">Estimated Cost</p>
+                    <p style="margin:8px 0 0;color:#0F172A;font-size:40px;
+                               font-weight:800;letter-spacing:-1px;">${formattedAmount}</p>
+                    ${subheadParts.length ? `<p style="margin:6px 0 0;color:#94A3B8;font-size:13px;">${subheadParts.join(" · ")}</p>` : ""}
+                  </div>
+
+                  <!-- What happens next -->
+                  <div style="margin-bottom:28px;">
+                    <p style="color:#0F172A;font-weight:700;font-size:15px;margin:0 0 12px;">
+                      What happens next?
                     </p>
-                    <p style="color: #94A3B8; font-size: 14px; margin-top: 32px;">
-                        This estimate is indicative and subject to site visit and final measurements.
-                    </p>
+                    <table style="width:100%;border-collapse:collapse;">
+                      <tr>
+                        <td style="padding:10px 0;vertical-align:top;width:32px;">
+                          <span style="display:inline-block;width:24px;height:24px;background:#0F172A;
+                                       border-radius:50%;color:#fff;font-size:12px;font-weight:700;
+                                       text-align:center;line-height:24px;">1</span>
+                        </td>
+                        <td style="padding:10px 0 10px 12px;color:#475569;font-size:14px;
+                                   border-bottom:1px solid #F1F5F9;">
+                          Our design team reviews your requirements (usually within 24 hours)
+                        </td>
+                      </tr>
+                      <tr>
+                        <td style="padding:10px 0;vertical-align:top;width:32px;">
+                          <span style="display:inline-block;width:24px;height:24px;background:#0F172A;
+                                       border-radius:50%;color:#fff;font-size:12px;font-weight:700;
+                                       text-align:center;line-height:24px;">2</span>
+                        </td>
+                        <td style="padding:10px 0 10px 12px;color:#475569;font-size:14px;
+                                   border-bottom:1px solid #F1F5F9;">
+                          We call you to discuss your vision, timeline, and any customisations
+                        </td>
+                      </tr>
+                      <tr>
+                        <td style="padding:10px 0;vertical-align:top;width:32px;">
+                          <span style="display:inline-block;width:24px;height:24px;background:#0F172A;
+                                       border-radius:50%;color:#fff;font-size:12px;font-weight:700;
+                                       text-align:center;line-height:24px;">3</span>
+                        </td>
+                        <td style="padding:10px 0 10px 12px;color:#475569;font-size:14px;">
+                          A free site visit is scheduled at your convenience to finalise the estimate
+                        </td>
+                      </tr>
+                    </table>
+                  </div>
+
+                  <!-- CTA button -->
+                  <div style="text-align:center;margin-bottom:28px;">
+                    <a href="${process.env.NEXT_PUBLIC_SITE_URL || "https://uhddesign.in"}/book-consultation"
+                       style="display:inline-block;background:#0F172A;color:#fff;
+                              font-size:15px;font-weight:600;padding:14px 32px;
+                              border-radius:10px;text-decoration:none;">
+                      Book a Free Consultation →
+                    </a>
+                  </div>
+
+                  <!-- Disclaimer + footer -->
+                  <p style="color:#94A3B8;font-size:12px;line-height:1.6;
+                             border-top:1px solid #F1F5F9;padding-top:20px;margin-top:8px;">
+                    This estimate is indicative and based on standard specifications.
+                    Final costs are confirmed after site measurement and design finalisation.
+                    You can reply to this email or call us directly to speak with a designer.
+                  </p>
+
                 </div>
             `,
         });

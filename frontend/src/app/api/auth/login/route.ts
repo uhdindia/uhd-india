@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabase, getSupabaseAdmin } from "@/lib/supabase";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
     if (!password) return NextResponse.json({ error: "Password is required" }, { status: 400 });
 
     const cleanEmail = email.trim().toLowerCase();
-    const supabase = getSupabase();
+    const supabase = getSupabaseAdmin();
 
     const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
     if (error || !data.session) {
@@ -48,7 +48,15 @@ export async function POST(req: NextRequest) {
       .update({ last_login: new Date().toISOString() })
       .eq("id", uid);
 
-    return NextResponse.json({ uid, name: userName, email: cleanEmail, phone: userPhone, access_token });
+    const res = NextResponse.json({ uid, name: userName, email: cleanEmail, phone: userPhone, access_token });
+    res.cookies.set("uhd_session", "1", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 60 * 60 * 24 * 7,
+      path: "/",
+    });
+    return res;
   } catch (err: any) {
     console.error("Login error:", err);
     return NextResponse.json({ error: err.message || "Login failed" }, { status: 500 });

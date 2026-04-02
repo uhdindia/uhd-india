@@ -2,14 +2,10 @@
 
 import Link from "next/link";
 import { useState, useMemo, type ReactNode } from "react";
-import { useContracts } from "@/hooks/useContracts";
-import { CreateClientContractDrawer } from "@/components/dashboard/contracts/CreateClientContractDrawer";
-import { ContractDetailDrawer } from "@/components/dashboard/contracts/ContractDetailDrawer";
-import { ContractStatusBadge } from "@/components/dashboard/contracts/ContractStatusBadge";
-import type { Contract, ClientContractFields } from "@/types/contracts";
 import {
   Search,
   Eye,
+  Trash2,
   Package,
   X,
   XCircle,
@@ -28,18 +24,17 @@ import {
   AlertCircle,
   Sliders,
   Loader2,
-  LayoutGrid,
-  List,
   GripVertical,
-  FileSignature,
   FolderOpen,
   ExternalLink,
+  MessageCircle,
 } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { ConvertToProjectModal } from "@/components/projects/ConvertToProjectModal";
 import { useTenantAuth } from "@/hooks/useTenantAuth";
 import { useLeads, Lead, isValidTransition, classifyLeadsByBudget } from "@/hooks/useLeads";
 import { useToast } from "@/hooks/use-toast";
-import { getSupabase } from "@/lib/supabase";
+import { getAuthHeaders } from "@/lib/api/_auth";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useFollowUps, FollowUp } from "@/hooks/useFollowUps";
 import { useEmployees } from "@/hooks/useEmployees";
@@ -179,14 +174,12 @@ function valueColor(v: number) {
 export default function SalesPipelinePage() {
   const { tenant } = useTenantAuth();
   const tenantId = tenant?.id ?? null;
-  const { leads, stats, loading, assignLead, changeStage, addActivityLog, createLead } = useLeads(tenantId);
+  const { leads, stats, loading, assignLead, changeStage, addActivityLog, updateLead, createLead, deleteLead } = useLeads(tenantId);
   const { employeeId, roles } = useCurrentUser();
   const { toast } = useToast();
   const { followUps, todayFollowUps, overdueFollowUps, addFollowUp, completeFollowUp } = useFollowUps(tenantId);
   const { employees } = useEmployees(tenantId);
-
-  // View
-  const [view, setView] = useState<"kanban" | "table">("kanban");
+  const salesEmployees = employees.filter(e => e.isActive && (e.roles.includes("sales") || e.role === "sales"));
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -218,24 +211,23 @@ export default function SalesPipelinePage() {
   const [pendingLostLeadId, setPendingLostLeadId] = useState<string | null>(null);
   const [lostReason, setLostReason] = useState("");
 
-  // Contracts
-  const { contracts } = useContracts(tenantId);
-  const [createContractLead, setCreateContractLead] = useState<Lead | null>(null);
-  const [detailContract, setDetailContract] = useState<Contract | null>(null);
+  // Delete lead confirmation
+  const [deleteLeadId, setDeleteLeadId] = useState<string | null>(null);
+  const [deleteLeadName, setDeleteLeadName] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDeleteLead = async () => {
+    if (!deleteLeadId) return;
+    setDeleting(true);
+    const ok = await deleteLead(deleteLeadId);
+    setDeleting(false);
+    setDeleteLeadId(null);
+    if (ok) toast({ title: "Lead deleted", description: `"${deleteLeadName}" has been removed.` });
+    else toast({ title: "Error", description: "Could not delete lead.", variant: "destructive" });
+  };
 
   // Convert to Project
   const [convertLead, setConvertLead] = useState<Lead | null>(null);
-
-  const contractByLeadId = useMemo(() => {
-    const map = new Map<string, Contract>();
-    for (const c of contracts) {
-      if (c.type === "client") {
-        const cf = c.customFields as ClientContractFields;
-        if (cf?.leadId) map.set(cf.leadId, c);
-      }
-    }
-    return map;
-  }, [contracts]);
 
   // Budget settings
   const [budgetSettingsOpen, setBudgetSettingsOpen] = useState(false);
@@ -303,6 +295,15 @@ export default function SalesPipelinePage() {
     if (!selectedLead) return null;
     return leads.find(l => l.id === selectedLead.id) ?? selectedLead;
   }, [leads, selectedLead]);
+
+  // Duplicate phone detection (phones shared by more than one lead)
+  const duplicatePhones = useMemo<Set<string>>(() => {
+    const counts: Record<string, number> = {};
+    leads.forEach(l => { if (l.phone) counts[l.phone] = (counts[l.phone] || 0) + 1; });
+    return new Set(Object.entries(counts).filter(([, c]) => c > 1).map(([p]) => p));
+  }, [leads]);
+
+  const businessName = tenant?.name ?? "";
 
   // ─── Event Handlers ─────────────────────────────────────────────────────────
 
@@ -411,29 +412,30 @@ export default function SalesPipelinePage() {
   };
 
   const handleOpenBudgetSettings = async () => {
-    if (!tenantId) return;
-    const { data } = await getSupabase()
-      .from("tenants")
-      .select("lead_scoring_config")
-      .eq("id", tenantId)
-      .single();
-    if (data?.lead_scoring_config) {
-      const config = data.lead_scoring_config as any;
-      setHotThreshold(config.hotAmount ?? 1000000);
-      setWarmThreshold(config.warmAmount ?? 500000);
-    }
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/lead-scoring-config", { headers });
+      if (res.ok) {
+        const { config } = await res.json();
+        if (config) {
+          setHotThreshold(config.hotAmount ?? 1000000);
+          setWarmThreshold(config.warmAmount ?? 500000);
+        }
+      }
+    } catch { /* non-fatal */ }
     setBudgetSettingsOpen(true);
   };
 
   const handleSaveBudgetSettings = async (applyToAll: boolean) => {
-    if (!tenantId) return;
     setConfigSaving(true);
     try {
-      await getSupabase()
-        .from("tenants")
-        .update({ lead_scoring_config: { hotAmount: hotThreshold, warmAmount: warmThreshold } })
-        .eq("id", tenantId);
-      if (applyToAll) {
+      const headers = await getAuthHeaders();
+      await fetch("/api/lead-scoring-config", {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ hotAmount: hotThreshold, warmAmount: warmThreshold }),
+      });
+      if (applyToAll && tenantId) {
         await classifyLeadsByBudget(tenantId, leads, { hotAmount: hotThreshold, warmAmount: warmThreshold });
       }
       toast({ title: applyToAll ? "Applied to all leads successfully" : "Settings saved" });
@@ -504,27 +506,6 @@ export default function SalesPipelinePage() {
           )}
         </div>
         <div className="flex items-center gap-3">
-          {/* View toggle */}
-          <div className="flex rounded-xl border border-gray-200 overflow-hidden bg-white p-1 gap-1">
-            <button
-              onClick={() => setView("kanban")}
-              className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all",
-                view === "kanban" ? "bg-gray-900 text-white" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" /> Kanban
-            </button>
-            <button
-              onClick={() => setView("table")}
-              className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all",
-                view === "table" ? "bg-gray-900 text-white" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <List className="h-3.5 w-3.5" /> Table
-            </button>
-          </div>
           <Button
             variant="outline" size="icon"
             className="h-9 w-9 bg-white"
@@ -581,7 +562,7 @@ export default function SalesPipelinePage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Reps</SelectItem>
-              {employees.filter(e => e.isActive).map(e => (
+              {salesEmployees.map(e => (
                 <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
               ))}
             </SelectContent>
@@ -589,8 +570,8 @@ export default function SalesPipelinePage() {
         )}
       </div>
 
-      {/* 4A. KANBAN VIEW — desktop only */}
-      {view === "kanban" && (
+      {/* 4A. KANBAN VIEW — removed */}
+      {false && (
         <div className="hidden md:flex gap-4 overflow-x-auto pb-4 -mx-4 px-4">
           {STAGES.map(stage => (
             <KanbanColumn
@@ -608,21 +589,22 @@ export default function SalesPipelinePage() {
               onDragLeave={() => setDragOverStage(null)}
               onCardClick={openDetails}
               onAddLead={() => setIsAddOpen(true)}
-              employees={employees}
+              employees={salesEmployees}
             />
           ))}
         </div>
       )}
 
-      {/* 4B. TABLE VIEW — always in table mode; also shown on mobile in kanban mode */}
-      <div className={view === "kanban" ? "md:hidden" : ""}>
+      {/* 4B. TABLE VIEW */}
+      <div>
         <TableView
           leads={pagedLeads}
-          employees={employees}
+          employees={salesEmployees}
           sortField={sortField}
           sortDir={sortDir}
           onSort={handleSort}
           onView={openDetails}
+          onDelete={(lead) => { setDeleteLeadId(lead.id); setDeleteLeadName(lead.name); }}
           onStageChange={handleStageChange}
           onAssign={handleAssign}
           currentPage={currentPage}
@@ -631,6 +613,7 @@ export default function SalesPipelinePage() {
           pageSize={PAGE_SIZE}
           onPage={setCurrentPage}
           getFollowUpCount={getFollowUpCountForLead}
+          duplicatePhones={duplicatePhones}
         />
       </div>
 
@@ -649,12 +632,13 @@ export default function SalesPipelinePage() {
           {liveLead && (
             <LeadDetailPanel
               lead={liveLead}
-              employees={employees}
+              employees={salesEmployees}
               leadFollowUps={leadFollowUps}
               showFollowUpForm={showFollowUpForm}
               followUpData={followUpData}
               isSalesOnly={isSalesOnly}
-              contract={contractByLeadId.get(liveLead.id) ?? null}
+              duplicatePhones={duplicatePhones}
+              businessName={businessName}
               onClose={closeDetails}
               onStageChange={handleStageChange}
               onAssign={handleAssign}
@@ -662,9 +646,9 @@ export default function SalesPipelinePage() {
               onCompleteFollowUp={handleCompleteFollowUp}
               onToggleFollowUpForm={() => setShowFollowUpForm(v => !v)}
               onFollowUpDataChange={setFollowUpData}
-              onCreateContract={() => setCreateContractLead(liveLead)}
-              onViewContract={(c) => setDetailContract(c)}
               onConvertToProject={() => setConvertLead(liveLead)}
+              onAddActivityLog={addActivityLog}
+              onUpdateNotes={async (id, notes) => { await updateLead(id, { notes }); }}
             />
           )}
         </div>
@@ -720,7 +704,7 @@ export default function SalesPipelinePage() {
                   <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Unassigned" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="none">Unassigned</SelectItem>
-                    {employees.filter(e => e.isActive).map(e => (
+                    {salesEmployees.map(e => (
                       <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
                     ))}
                   </SelectContent>
@@ -826,6 +810,23 @@ export default function SalesPipelinePage() {
         </DialogContent>
       </Dialog>
 
+      {/* DELETE LEAD CONFIRM DIALOG */}
+      <Dialog open={!!deleteLeadId} onOpenChange={v => { if (!v) setDeleteLeadId(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogTitle>Delete Lead</DialogTitle>
+          <DialogDescription>
+            Delete <strong>{deleteLeadName}</strong>? This will also remove their estimate from the client dashboard. This cannot be undone.
+          </DialogDescription>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="ghost" onClick={() => setDeleteLeadId(null)} disabled={deleting}>Cancel</Button>
+            <Button variant="destructive" onClick={handleDeleteLead} disabled={deleting}>
+              {deleting ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Trash2 className="h-4 w-4 mr-1" />}
+              Delete
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {/* 10. CONVERT TO PROJECT MODAL */}
       {tenantId && convertLead && (
         <ConvertToProjectModal
@@ -833,40 +834,11 @@ export default function SalesPipelinePage() {
           onClose={() => setConvertLead(null)}
           lead={convertLead}
           tenantId={tenantId}
-          employees={employees}
+          employees={salesEmployees}
           onConverted={() => setConvertLead(null)}
         />
       )}
 
-      {/* 9. CONTRACT DRAWERS */}
-      {tenantId && (
-        <>
-          <CreateClientContractDrawer
-            open={!!createContractLead}
-            onClose={() => setCreateContractLead(null)}
-            tenantId={tenantId}
-            partyAName={tenant?.name ?? ""}
-            partyAEmail=""
-            prefill={{
-              leadId:      createContractLead?.id,
-              partyBName:  createContractLead?.name,
-              partyBEmail: createContractLead?.email,
-              partyBPhone: createContractLead?.phone,
-              totalValue:  createContractLead?.estimatedValue,
-              title: createContractLead?.name
-                ? `${createContractLead.name} — Interior Design Contract`
-                : undefined,
-            }}
-            onCreated={() => setCreateContractLead(null)}
-          />
-          <ContractDetailDrawer
-            contract={detailContract}
-            tenantId={tenantId}
-            onClose={() => setDetailContract(null)}
-            onUpdated={() => {}}
-          />
-        </>
-      )}
     </div>
   );
 }
@@ -1055,7 +1027,8 @@ interface DetailPanelProps {
   showFollowUpForm: boolean;
   followUpData: { type: FollowUp["type"]; date: string; notes: string };
   isSalesOnly: boolean;
-  contract?: Contract | null;
+  duplicatePhones: Set<string>;
+  businessName: string;
   onClose: () => void;
   onStageChange: (id: string, stage: string) => void;
   onAssign: (id: string, empId: string) => void;
@@ -1063,18 +1036,45 @@ interface DetailPanelProps {
   onCompleteFollowUp: (id: string) => void;
   onToggleFollowUpForm: () => void;
   onFollowUpDataChange: (d: { type: FollowUp["type"]; date: string; notes: string }) => void;
-  onCreateContract?: () => void;
-  onViewContract?: (c: Contract) => void;
   onConvertToProject?: () => void;
+  onAddActivityLog: (leadId: string, action: "created" | "updated" | "deleted" | "status_changed" | "assigned" | "commented" | "uploaded" | "payment_recorded", summary: string) => Promise<boolean>;
+  onUpdateNotes: (leadId: string, notes: string) => Promise<void>;
 }
 
 function LeadDetailPanel({
   lead, employees, leadFollowUps, showFollowUpForm, followUpData, isSalesOnly,
-  contract, onClose, onStageChange, onAssign, onAddFollowUp, onCompleteFollowUp,
-  onToggleFollowUpForm, onFollowUpDataChange, onCreateContract, onViewContract,
-  onConvertToProject,
+  duplicatePhones, businessName,
+  onClose, onStageChange, onAssign, onAddFollowUp, onCompleteFollowUp,
+  onToggleFollowUpForm, onFollowUpDataChange, onConvertToProject,
+  onAddActivityLog, onUpdateNotes,
 }: DetailPanelProps) {
+  const [quickNote, setQuickNote] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [siteVisitDone, setSiteVisitDone] = useState(
+    () => lead.notes?.includes("[SV_DONE]") ?? false
+  );
+
   const assignee = employees.find(e => e.id === lead.assignedTo);
+  const isDuplicatePhone = !!(lead.phone && duplicatePhones.has(lead.phone));
+
+  const handleSaveQuickNote = async () => {
+    if (!quickNote.trim()) return;
+    setSavingNote(true);
+    await onAddActivityLog(lead.id, "commented", quickNote.trim());
+    setQuickNote("");
+    setSavingNote(false);
+  };
+
+  const handleSiteVisitToggle = async (checked: boolean) => {
+    setSiteVisitDone(checked);
+    const currentNotes = lead.notes ?? "";
+    const newNotes = checked
+      ? (currentNotes.includes("[SV_DONE]") ? currentNotes : `${currentNotes}[SV_DONE]`.trim())
+      : currentNotes.replace("[SV_DONE]", "").trim();
+    await onUpdateNotes(lead.id, newNotes);
+  };
+
+  const displayNotes = lead.notes?.replace("[SV_DONE]", "").trim();
 
   return (
     <>
@@ -1086,7 +1086,14 @@ function LeadDetailPanel({
               {lead.name.charAt(0).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <h2 className="text-lg font-bold text-gray-900 leading-tight truncate">{lead.name}</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-bold text-gray-900 leading-tight truncate">{lead.name}</h2>
+                {isDuplicatePhone && (
+                  <Badge className="bg-yellow-100 text-yellow-700 border-yellow-200 border text-[9px] shrink-0" variant="outline">
+                    Duplicate
+                  </Badge>
+                )}
+              </div>
               <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                 <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full", STAGE_PILL[lead.stage])}>
                   {STAGE_LABELS[lead.stage]}
@@ -1162,13 +1169,55 @@ function LeadDetailPanel({
             </p>
           </div>
           <div className="p-4 grid grid-cols-2 gap-x-5 gap-y-3">
-            <InfoField label="Phone" value={lead.phone} />
+            <div>
+              <p className="text-[9px] font-bold text-gray-400 uppercase tracking-widest mb-0.5">Phone</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-sm font-semibold text-gray-900">{lead.phone || <span className="text-gray-400 font-normal italic">—</span>}</p>
+                {lead.phone && (
+                  <a
+                    href={`https://wa.me/91${lead.phone.replace(/\D/g, "")}?text=${encodeURIComponent(`Hi ${lead.name}, this is ${businessName || "UHD Design"}. Regarding your interior design estimate...`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1.5 px-2.5 py-1 bg-green-50 text-green-700 rounded-lg text-xs font-medium hover:bg-green-100"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                  </a>
+                )}
+              </div>
+            </div>
             <InfoField label="City" value={lead.city} />
             <InfoField label="Email" value={lead.email} span />
             <InfoField label="Source" value={`${SOURCE_ICON[lead.source] ?? ""} ${lead.source.replace(/_/g, " ")}`} />
             <InfoField label="Assigned To" value={assignee?.name} fallback="Unassigned" />
             <InfoField label="Created" value={formatDate(lead.createdAt)} />
             <InfoField label="Last Contact" value={formatDate(lead.lastContactedAt)} />
+          </div>
+        </div>
+
+        {/* Quick Note */}
+        <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-gray-50 bg-gray-50/70">
+            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Quick Note</p>
+          </div>
+          <div className="p-4 space-y-2">
+            <Textarea
+              placeholder="Add a note or comment..."
+              value={quickNote}
+              onChange={e => setQuickNote(e.target.value)}
+              rows={2}
+              className="text-sm resize-none"
+            />
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                onClick={handleSaveQuickNote}
+                disabled={!quickNote.trim() || savingNote}
+                className="h-7 text-xs bg-slate-900 hover:bg-slate-800 text-white gap-1"
+              >
+                {savingNote ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle className="h-3 w-3" />}
+                Save Note
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -1187,32 +1236,6 @@ function LeadDetailPanel({
             <span className="text-xs text-slate-400">Pipeline value · {lead.temperature} lead</span>
           </div>
         </div>
-
-        {/* Client Contract */}
-        {(lead.stage === "won" || contract) && (
-          <div className="bg-white rounded-[14px] border border-black/[0.08] p-4">
-            <p className="text-[10px] font-semibold text-[#8A8A8A] uppercase tracking-wider mb-3">
-              Client Contract
-            </p>
-            {contract ? (
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ContractStatusBadge status={contract.status} />
-                  <span className="text-[12px] font-mono text-[#8A8A8A]">{contract.contractNumber}</span>
-                </div>
-                <Button size="sm" variant="outline" className="h-7 text-xs"
-                  onClick={() => onViewContract?.(contract)}>
-                  View
-                </Button>
-              </div>
-            ) : (
-              <Button size="sm" className="w-full bg-[#0A0A0A] text-white hover:bg-[#1A1A1A] text-xs gap-1.5"
-                onClick={onCreateContract}>
-                <FileSignature className="h-3.5 w-3.5" /> Create Client Contract
-              </Button>
-            )}
-          </div>
-        )}
 
         {/* Project link / Convert to Project */}
         {lead.stage === "won" && (
@@ -1243,13 +1266,13 @@ function LeadDetailPanel({
         )}
 
         {/* Notes */}
-        {lead.notes && (
+        {displayNotes && (
           <div className="bg-amber-50 border border-amber-100 rounded-xl overflow-hidden">
             <div className="px-4 py-2 border-b border-amber-100/70 bg-amber-100/40">
               <p className="text-[10px] font-bold text-amber-700 uppercase tracking-widest">Notes</p>
             </div>
             <div className="p-4">
-              <p className="text-sm text-amber-900 leading-relaxed">{lead.notes}</p>
+              <p className="text-sm text-amber-900 leading-relaxed">{displayNotes}</p>
             </div>
           </div>
         )}
@@ -1269,7 +1292,7 @@ function LeadDetailPanel({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="none" disabled>Assign to...</SelectItem>
-                {employees.filter(e => e.isActive).map(e => (
+                {employees.map(e => (
                   <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
                 ))}
               </SelectContent>
@@ -1364,6 +1387,26 @@ function LeadDetailPanel({
           </div>
         </div>
 
+        {/* Site Visit Toggle */}
+        <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-4">
+          <label className="flex items-center gap-3 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={siteVisitDone}
+              onChange={e => handleSiteVisitToggle(e.target.checked)}
+              className="h-4 w-4 rounded border-gray-300 accent-slate-900"
+            />
+            <div>
+              <p className="text-sm font-semibold text-gray-800">Site Visit Scheduled / Completed</p>
+              {leadFollowUps.find(f => f.type === "site_visit") && (
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {formatDateTime(leadFollowUps.find(f => f.type === "site_visit")!.scheduledAt)}
+                </p>
+              )}
+            </div>
+          </label>
+        </div>
+
         {/* Activity Timeline */}
         <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="px-4 py-2.5 border-b border-gray-50 bg-gray-50/70">
@@ -1447,6 +1490,7 @@ interface TableViewProps {
   sortDir: "asc" | "desc";
   onSort: (f: string) => void;
   onView: (l: Lead) => void;
+  onDelete: (l: Lead) => void;
   onStageChange: (id: string, stage: string) => void;
   onAssign: (id: string, empId: string) => void;
   currentPage: number;
@@ -1455,6 +1499,7 @@ interface TableViewProps {
   pageSize: number;
   onPage: (p: number) => void;
   getFollowUpCount: (id: string) => number;
+  duplicatePhones: Set<string>;
 }
 
 function SortableHeader({ label, field, sortField, sortDir, onSort, hidden }: {
@@ -1484,8 +1529,8 @@ function SortableHeader({ label, field, sortField, sortDir, onSort, hidden }: {
 }
 
 function TableView({
-  leads, employees, sortField, sortDir, onSort, onView, onStageChange, onAssign,
-  currentPage, totalPages, totalCount, pageSize, onPage, getFollowUpCount,
+  leads, employees, sortField, sortDir, onSort, onView, onDelete, onStageChange, onAssign,
+  currentPage, totalPages, totalCount, pageSize, onPage, getFollowUpCount, duplicatePhones,
 }: TableViewProps) {
   const from = (currentPage - 1) * pageSize + 1;
   const to = Math.min(currentPage * pageSize, totalCount);
@@ -1534,7 +1579,12 @@ function TableView({
                         {getInitials(lead.name)}
                       </div>
                       <div>
-                        <p className="font-semibold text-gray-900 text-sm">{lead.name}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="font-semibold text-gray-900 text-sm">{lead.name}</p>
+                          {lead.phone && duplicatePhones.has(lead.phone) && (
+                            <span title="Duplicate phone number" className="text-[9px] font-bold px-1 py-0.5 rounded bg-yellow-100 text-yellow-700">DUP</span>
+                          )}
+                        </div>
                         {lead.city && <p className="text-[10px] text-gray-400">{lead.city}</p>}
                       </div>
                     </div>
@@ -1581,7 +1631,7 @@ function TableView({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="none" disabled>Assign to...</SelectItem>
-                        {employees.filter(e => e.isActive).map(e => (
+                        {employees.map(e => (
                           <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
                         ))}
                       </SelectContent>
@@ -1598,9 +1648,20 @@ function TableView({
                   <td className="px-4 py-3 text-xs text-gray-400 whitespace-nowrap">{timeAgo(lead.createdAt)}</td>
                   {/* Actions */}
                   <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
-                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => onView(lead)}>
-                      <Eye className="h-3 w-3" /> View
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => onView(lead)}>
+                        <Eye className="h-3 w-3" /> View
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 w-7 p-0 text-gray-400 hover:text-red-600 hover:bg-red-50"
+                        onClick={() => onDelete(lead)}
+                        title="Delete lead"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               );

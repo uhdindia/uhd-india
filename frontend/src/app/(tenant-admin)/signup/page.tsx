@@ -7,8 +7,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { getSupabase } from "@/lib/supabase";
-import { generateSlug } from "@/lib/firestoreHelpers";
+import { getSupabase } from "@/lib/supabase/client";
+import { generateSlug } from "@/lib/utils";
 import { validateTenantSlug } from "@/lib/reservedSlugs";
 import { UserPlus } from "lucide-react";
 

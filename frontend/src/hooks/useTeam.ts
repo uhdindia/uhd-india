@@ -2,7 +2,8 @@
 
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
+import { employeesApi } from "@/lib/api/employees";
 
 export interface TeamMember {
   id: string;
@@ -15,23 +16,27 @@ export interface TeamMember {
   isOwner: boolean;
   isActive: boolean;
   joinedAt: string;
+  totalWork?: number;
+  currentWork?: string;
 }
 
-// Backward-compat alias
 export type Employee = TeamMember;
 
 function mapRowToTeamMember(row: any): TeamMember {
+  const roles: string[] = row.roles?.length ? row.roles : (row.role ? [row.role] : []);
   return {
     id: row.id,
-    userId: row.user_id ?? row.id,
+    userId: row.auth_uid ?? row.id,
     fullName: row.name ?? "",
     email: row.email ?? "",
     phone: row.phone ?? "",
-    area: row.department ?? "",
-    roles: row.role ? [row.role] : [],
-    isOwner: row.role === "admin",
-    isActive: row.status === "active",
+    area: row.area ?? "",
+    roles,
+    isOwner: roles.includes("admin") || roles.includes("owner"),
+    isActive: row.is_active === true,
     joinedAt: row.joined_at ?? row.created_at ?? "",
+    totalWork: row.total_work ?? undefined,
+    currentWork: row.current_work ?? undefined,
   };
 }
 
@@ -66,50 +71,47 @@ export function useTeam(tenantId?: string | null) {
       roles?: string[];
       password?: string;
     }) => {
-      try {
-        if (data.password) {
-          const res = await fetch("/api/employee-register", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              tenantId: tenantId ?? null,
-              name: data.fullName,
-              email: data.email,
-              phone: data.phone,
-              area: data.area,
-              password: data.password,
-              roles: data.roles,
-            }),
-          });
-          const result = await res.json();
-          if (res.ok) {
-            invalidate();
-            return result.tenantUserId ?? result.employeeId ?? null;
-          }
-          console.warn("API member creation fallback:", result.error);
-        }
+      if (!tenantId) throw new Error("Tenant not loaded. Please refresh and try again.");
 
-        const supabase = getSupabase();
-        const { data: inserted, error } = await supabase
-          .from("employees")
-          .insert({
+      if (data.password) {
+        const res = await fetch("/api/employee-register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: tenantId ?? null,
             name: data.fullName,
             email: data.email,
-            phone: data.phone || "",
-            department: data.area || "",
-            role: data.roles?.[0] || "designer",
-            status: "active",
-            joined_at: new Date().toISOString(),
-          })
-          .select("id")
-          .single();
-        if (error) throw new Error(error.message);
-        invalidate();
-        return inserted?.id ?? null;
-      } catch (error) {
-        console.error("Error adding team member:", error);
-        return null;
+            phone: data.phone,
+            area: data.area,
+            password: data.password,
+            roles: data.roles,
+          }),
+        });
+        const result = await res.json();
+        if (res.ok) {
+          invalidate();
+          return result.tenantUserId ?? result.employeeId ?? null;
+        }
+        throw new Error(result.error ?? "Failed to create employee via API");
       }
+
+      const res = await fetch("/api/employees", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          name: data.fullName,
+          email: data.email,
+          phone: data.phone || "",
+          area: data.area || "",
+          role: data.roles?.[0] || "designer",
+          roles: data.roles ?? [],
+        }),
+      });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error ?? "Failed to add employee");
+      invalidate();
+      return result.id ?? null;
     },
     [tenantId, invalidate]
   );
@@ -117,18 +119,7 @@ export function useTeam(tenantId?: string | null) {
   const updateMember = useCallback(
     async (id: string, updates: Partial<TeamMember>) => {
       try {
-        const dbUpdates: Record<string, any> = {};
-        if (updates.fullName !== undefined) dbUpdates.name = updates.fullName;
-        if (updates.phone !== undefined) dbUpdates.phone = updates.phone;
-        if (updates.area !== undefined) dbUpdates.department = updates.area;
-        if (updates.roles !== undefined && updates.roles.length > 0) dbUpdates.role = updates.roles[0];
-        if (updates.isActive !== undefined) dbUpdates.status = updates.isActive ? "active" : "inactive";
-        const supabase = getSupabase();
-        const { error } = await supabase
-          .from("employees")
-          .update(dbUpdates)
-          .eq("id", id);
-        if (error) throw new Error(error.message);
+        await employeesApi.update(id, updates);
         invalidate();
         return true;
       } catch (error) {
@@ -142,12 +133,7 @@ export function useTeam(tenantId?: string | null) {
   const removeMember = useCallback(
     async (id: string) => {
       try {
-        const supabase = getSupabase();
-        const { error } = await supabase
-          .from("employees")
-          .update({ status: "inactive" })
-          .eq("id", id);
-        if (error) throw new Error(error.message);
+        await employeesApi.deactivate(id);
         invalidate();
         return true;
       } catch (error) {
@@ -178,6 +164,4 @@ export function useTeam(tenantId?: string | null) {
   };
 }
 
-// Backward-compat alias
 export const useEmployees = useTeam;
-

@@ -1,76 +1,19 @@
-import { getSupabaseAdmin } from "@/lib/supabase";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
+import type { LineItem, BankDetails, Payment } from "@/lib/types/finance";
 
-// ── Types ─────────────────────────────────────────────────────────────────────
-
-export type AgingBucketLabel = "current" | "31-60" | "61-90" | "90+";
-
-export interface Invoice {
-  id: string;
-  tenantId: string;
-  projectId: string;
-  clientId: string;
-  clientName: string;
-  invoiceNumber: string;
-  amount: number;
-  dueDate: any;
-  status: "draft" | "sent" | "partial" | "paid" | "overdue";
-  paidAmount: number;
-  agingBucket: AgingBucketLabel;
-  description?: string;
-  createdAt: any;
-  updatedAt: any;
-}
-
-export interface Payment {
-  id: string;
-  amount: number;
-  paidOn: any;
-  method: "cash" | "bank_transfer" | "upi" | "cheque" | "card" | "other";
-  reference?: string;
-  createdBy?: string;
-  createdAt: any;
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-export function parseDateMs(value: any): number {
-  if (!value) return 0;
-  if (typeof value === "number") return value;
-  if (value?.toMillis) return value.toMillis();
-  if (value?.seconds) return value.seconds * 1000;
-  const d = new Date(value);
-  return isNaN(d.getTime()) ? 0 : d.getTime();
-}
-
-export function computeAgingBucket(dueDateValue: any): AgingBucketLabel {
-  const dueMs = parseDateMs(dueDateValue);
-  if (!dueMs) return "current";
-  const nowMs = Date.now();
-  const diffDays = Math.floor((nowMs - dueMs) / (1000 * 60 * 60 * 24));
-  if (diffDays <= 0) return "current";
-  if (diffDays <= 60) return "31-60";
-  if (diffDays <= 90) return "61-90";
-  return "90+";
-}
-
-export function mapRowToInvoice(id: string, data: any): Invoice {
-  return {
-    id,
-    tenantId: "",
-    projectId: data.project_id || data.projectId || "",
-    clientId: data.customer_id || data.client_id || "",
-    clientName: data.client_name || "",
-    invoiceNumber: data.invoice_number || "",
-    amount: Number(data.amount) || 0,
-    dueDate: data.due_date || data.dueDate,
-    status: data.status || "draft",
-    paidAmount: Number(data.paid_amount || data.paidAmount) || 0,
-    agingBucket: "current" as AgingBucketLabel,
-    description: data.description,
-    createdAt: data.created_at || data.createdAt,
-    updatedAt: data.updated_at || data.updatedAt,
-  };
-}
+// Re-export all types and pure functions from shared types (no server-only dependency)
+export type {
+  AgingBucketLabel,
+  LineItem,
+  BankDetails,
+  Invoice,
+  Payment,
+} from "@/lib/types/finance";
+export {
+  parseDateMs,
+  computeAgingBucket,
+  mapRowToInvoice,
+} from "@/lib/types/finance";
 
 // ── Invoice Number Generation ─────────────────────────────────────────────────
 
@@ -92,9 +35,19 @@ export async function createInvoice(
     clientId: string;
     clientEmail: string;
     clientName: string;
+    clientAddress?: string;
+    clientGstin?: string;
+    invoiceDate?: string;
     amount: number;
     dueDate: Date | string;
     description?: string;
+    lineItems?: LineItem[];
+    taxType?: "cgst_sgst" | "igst";
+    taxPercent?: number;
+    taxAmount?: number;
+    discountAmount?: number;
+    notes?: string;
+    bankDetails?: BankDetails;
   }
 ): Promise<string> {
   const supabase = getSupabaseAdmin();
@@ -103,17 +56,28 @@ export async function createInvoice(
   const { data: row, error } = await supabase
     .from("invoices")
     .insert({
-      project_id: data.projectId,
+      project_id: data.projectId || null,
       customer_id: data.clientId || null,
       invoice_number: invoiceNumber,
+      client_name: data.clientName,
       amount: data.amount,
       paid_amount: 0,
       due_date:
         data.dueDate instanceof Date
           ? data.dueDate.toISOString().split("T")[0]
           : data.dueDate,
+      invoice_date: data.invoiceDate || new Date().toISOString(),
+      client_address: data.clientAddress || null,
+      client_gstin: data.clientGstin || null,
       status: "sent",
       description: data.description || null,
+      line_items: data.lineItems ?? [],
+      tax_type: data.taxType ?? "cgst_sgst",
+      tax_percent: data.taxPercent ?? 18,
+      tax_amount: data.taxAmount ?? 0,
+      discount_amount: data.discountAmount ?? 0,
+      notes: data.notes || null,
+      bank_details: data.bankDetails || null,
     })
     .select("id")
     .single();
@@ -125,7 +89,7 @@ export async function createInvoice(
 export async function updateInvoice(
   tenantId: string,
   invoiceId: string,
-  updates: Partial<Pick<Invoice, "status" | "amount" | "dueDate" | "description">>
+  updates: { status?: string; amount?: number; dueDate?: any; description?: string }
 ): Promise<void> {
   const supabase = getSupabaseAdmin();
   const dbUpdates: Record<string, any> = {
@@ -167,7 +131,7 @@ export async function addPaymentToInvoice(
 
   const { data: inv, error } = await supabase
     .from("invoices")
-    .select("amount, paid_amount")
+    .select("amount,paid_amount")
     .eq("id", invoiceId)
     .single();
 
@@ -194,6 +158,5 @@ export async function getInvoicePayments(
   tenantId: string,
   invoiceId: string
 ): Promise<Payment[]> {
-  // No payments subcollection in Supabase schema — payments tracked via paid_amount on invoice
   return [];
 }

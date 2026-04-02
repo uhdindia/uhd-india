@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rateLimit";
 
 /**
@@ -67,7 +67,15 @@ export async function POST(req: NextRequest) {
       currentWork: emp.current_work || "None",
     };
 
-    return NextResponse.json({ employee });
+    const res = NextResponse.json({ employee });
+    res.cookies.set("uhd_session", "1", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 60 * 60 * 24 * 7,
+      path: "/",
+    });
+    return res;
   } catch (err: any) {
     console.error("employee-login error:", err);
     return NextResponse.json({ error: err.message || "Login failed" }, { status: 500 });

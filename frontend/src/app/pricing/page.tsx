@@ -7,7 +7,7 @@ import { LandingFooter } from "@/components/landing/LandingFooter";
 import { PricingCard } from "@/components/landing/PricingCard";
 import { TalkToSalesModal } from "@/components/landing/TalkToSalesModal";
 import { MotionSection } from "@/components/ui/motion-section";
-import { staggerContainer, fadeInUp } from "@/lib/animations";
+import { staggerContainer, fadeInUp } from "@/lib/utils/animations";
 import { Check, Minus } from "lucide-react";
 
 const TIERS = [

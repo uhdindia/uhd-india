@@ -2,11 +2,11 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import {
     Loader2, LogOut, Phone, MapPin, FileText, MessageSquare,
     Calendar, CheckCircle, TrendingUp, Briefcase, DollarSign,
-    User, Flame, Thermometer, Snowflake, Activity
+    User, Flame, Thermometer, Snowflake, Activity, AlertTriangle
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +18,10 @@ import {
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { useFinance } from "@/hooks/useFinance";
+import { useProjects } from "@/hooks/useProjects";
+import type { Payment, VendorPayment } from "@/lib/types/finance";
 
 interface EmployeeData {
     id: string;
@@ -136,13 +140,27 @@ export default function EmployeeDashboard() {
     const [isUpdating, setIsUpdating] = useState(false);
     const [isDialogOpen, setIsDialogOpen] = useState(false);
 
+    // Accountant — payment dialogs
+    const [acctPaymentTarget, setAcctPaymentTarget] = useState<{ type: "invoice" | "bill"; id: string; outstanding: number } | null>(null);
+    const [acctPaymentAmount, setAcctPaymentAmount] = useState("");
+    const [acctPaymentMethod, setAcctPaymentMethod] = useState<Payment["method"]>("cash");
+    const [acctPaymentError, setAcctPaymentError] = useState("");
+    const [acctPaymentSaving, setAcctPaymentSaving] = useState(false);
+
     useEffect(() => {
         const sessionStr = sessionStorage.getItem("employeeSession");
         if (!sessionStr) { router.push("/login"); return; }
 
-        let sessionData: { id: string; tenantId: string };
+        let sessionData: { id: string; tenantId: string; roles?: string[] };
         try { sessionData = JSON.parse(sessionStr); }
         catch { router.push("/login"); return; }
+
+        // Early redirect for pure sales employees
+        const sessionRoles: string[] = sessionData.roles ?? [];
+        if (sessionRoles.includes("sales") && !sessionRoles.includes("designer") && !sessionRoles.includes("project_manager")) {
+            router.replace("/employee-dashboard/sales");
+            return;
+        }
 
         const { id, tenantId } = sessionData;
         const supabase = getSupabase();
@@ -337,6 +355,37 @@ export default function EmployeeDashboard() {
         }
     };
 
+    // Finance data (used by accountant tab only)
+    const { invoices: financeInvoices, vendorBills: financeVendorBills, stats: financeStats,
+        recordInvoicePayment, recordVendorPayment, getProjectFinanceSummary } = useFinance(employee?.tenantId || null);
+
+    // Projects data (used by accountant tab for budget overview)
+    const { projects: allProjects } = useProjects(employee?.tenantId || null);
+
+    const handleAcctPayment = async () => {
+        if (!acctPaymentTarget || !acctPaymentAmount) return;
+        const amount = parseFloat(acctPaymentAmount);
+        if (amount <= 0 || amount > acctPaymentTarget.outstanding) {
+            setAcctPaymentError("Invalid amount");
+            return;
+        }
+        setAcctPaymentSaving(true);
+        setAcctPaymentError("");
+        try {
+            const paymentData = { amount, paidOn: new Date(), method: acctPaymentMethod };
+            if (acctPaymentTarget.type === "invoice") {
+                await recordInvoicePayment(acctPaymentTarget.id, paymentData);
+            } else {
+                await recordVendorPayment(acctPaymentTarget.id, paymentData);
+            }
+            setAcctPaymentTarget(null);
+        } catch (err: any) {
+            setAcctPaymentError(err.message || "Payment failed");
+        } finally {
+            setAcctPaymentSaving(false);
+        }
+    };
+
     if (loading) {
         return (
             <div className="flex min-h-screen items-center justify-center bg-gray-50">
@@ -527,11 +576,220 @@ export default function EmployeeDashboard() {
                     </TabsContent>
 
                     {/* ── ACCOUNTANT DASHBOARD ── */}
-                    <TabsContent value="accountant" className="mt-4">
-                        <div className="mb-4">
-                            <h2 className="text-lg font-bold text-gray-900">Finance Dashboard</h2>
+                    <TabsContent value="accountant" className="mt-4 space-y-5">
+                        <h2 className="text-lg font-bold text-gray-900">Finance Dashboard</h2>
+
+                        {/* Stats row */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <Card className="bg-green-50 border-none shadow-sm">
+                                <CardContent className="p-4 text-center">
+                                    <div className="text-xl font-bold text-green-700">
+                                        {financeInvoices.reduce((s, i) => s + i.amount, 0) >= 100000
+                                            ? `₹${(financeInvoices.reduce((s, i) => s + i.amount, 0) / 100000).toFixed(1)}L`
+                                            : `₹${financeInvoices.reduce((s, i) => s + i.amount, 0).toLocaleString("en-IN")}`}
+                                    </div>
+                                    <div className="text-xs text-green-600 uppercase mt-0.5">Total Invoiced</div>
+                                </CardContent>
+                            </Card>
+                            <Card className="bg-blue-50 border-none shadow-sm">
+                                <CardContent className="p-4 text-center">
+                                    <div className="text-xl font-bold text-blue-700">
+                                        {financeInvoices.reduce((s, i) => s + i.paidAmount, 0) >= 100000
+                                            ? `₹${(financeInvoices.reduce((s, i) => s + i.paidAmount, 0) / 100000).toFixed(1)}L`
+                                            : `₹${financeInvoices.reduce((s, i) => s + i.paidAmount, 0).toLocaleString("en-IN")}`}
+                                    </div>
+                                    <div className="text-xs text-blue-600 uppercase mt-0.5">Collected</div>
+                                </CardContent>
+                            </Card>
+                            <Card className="bg-red-50 border-none shadow-sm">
+                                <CardContent className="p-4 text-center">
+                                    <div className="text-xl font-bold text-red-700 flex items-center justify-center gap-1">
+                                        <AlertTriangle className="h-4 w-4" />
+                                        {financeInvoices.filter((i) => i.status === "overdue").length}
+                                    </div>
+                                    <div className="text-xs text-red-600 uppercase mt-0.5">
+                                        Overdue · ₹{(financeStats.overdueReceivable / 100000).toFixed(1) !== "0.0"
+                                            ? `${(financeStats.overdueReceivable / 100000).toFixed(1)}L`
+                                            : financeStats.overdueReceivable.toLocaleString("en-IN")}
+                                    </div>
+                                </CardContent>
+                            </Card>
                         </div>
-                        <EmptyState icon={<DollarSign className="h-10 w-10 text-gray-300" />} message="Finance data will appear here." />
+
+                        {/* Client Invoices */}
+                        <div>
+                            <h3 className="text-sm font-semibold text-gray-700 mb-2">Client Invoices</h3>
+                            {financeInvoices.length === 0 ? (
+                                <EmptyState icon={<FileText className="h-8 w-8 text-gray-300" />} message="No invoices yet." />
+                            ) : (
+                                <div className="overflow-x-auto rounded-lg border">
+                                    <table className="w-full text-sm">
+                                        <thead className="bg-gray-50 text-xs text-gray-500 uppercase">
+                                            <tr>
+                                                <th className="px-3 py-2 text-left">Invoice #</th>
+                                                <th className="px-3 py-2 text-left">Client</th>
+                                                <th className="px-3 py-2 text-right">Amount</th>
+                                                <th className="px-3 py-2 text-right">Paid</th>
+                                                <th className="px-3 py-2 text-left">Status</th>
+                                                <th className="px-3 py-2 text-left">Due</th>
+                                                <th className="px-3 py-2"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y bg-white">
+                                            {financeInvoices.map((inv) => (
+                                                <tr key={inv.id} className="hover:bg-gray-50">
+                                                    <td className="px-3 py-2 font-mono font-medium text-gray-900">{inv.invoiceNumber}</td>
+                                                    <td className="px-3 py-2 text-gray-800">{inv.clientName}</td>
+                                                    <td className="px-3 py-2 text-right font-semibold">₹{inv.amount.toLocaleString("en-IN")}</td>
+                                                    <td className="px-3 py-2 text-right text-gray-500">₹{inv.paidAmount.toLocaleString("en-IN")}</td>
+                                                    <td className="px-3 py-2">
+                                                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium capitalize ${
+                                                            inv.status === "paid" ? "bg-green-100 text-green-700" :
+                                                            inv.status === "overdue" ? "bg-red-100 text-red-700" :
+                                                            inv.status === "partial" ? "bg-amber-100 text-amber-700" :
+                                                            "bg-gray-100 text-gray-600"
+                                                        }`}>{inv.status}</span>
+                                                    </td>
+                                                    <td className="px-3 py-2 text-xs text-gray-400">
+                                                        {inv.dueDate ? new Date(inv.dueDate).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "-"}
+                                                    </td>
+                                                    <td className="px-3 py-2">
+                                                        {inv.status !== "paid" && (
+                                                            <Button size="sm" variant="outline" className="h-6 text-xs"
+                                                                onClick={() => {
+                                                                    setAcctPaymentTarget({ type: "invoice", id: inv.id, outstanding: inv.amount - inv.paidAmount });
+                                                                    setAcctPaymentAmount(String(inv.amount - inv.paidAmount));
+                                                                    setAcctPaymentMethod("cash");
+                                                                    setAcctPaymentError("");
+                                                                }}
+                                                            >Record Payment</Button>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Vendor Bills */}
+                        <div>
+                            <h3 className="text-sm font-semibold text-gray-700 mb-2">Vendor Bills</h3>
+                            {financeVendorBills.length === 0 ? (
+                                <EmptyState icon={<DollarSign className="h-8 w-8 text-gray-300" />} message="No vendor bills yet." />
+                            ) : (
+                                <div className="overflow-x-auto rounded-lg border">
+                                    <table className="w-full text-sm">
+                                        <thead className="bg-gray-50 text-xs text-gray-500 uppercase">
+                                            <tr>
+                                                <th className="px-3 py-2 text-left">Vendor</th>
+                                                <th className="px-3 py-2 text-right">Amount</th>
+                                                <th className="px-3 py-2 text-right">Paid</th>
+                                                <th className="px-3 py-2 text-left">Status</th>
+                                                <th className="px-3 py-2 text-left">Due</th>
+                                                <th className="px-3 py-2"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y bg-white">
+                                            {financeVendorBills.map((bill) => (
+                                                <tr key={bill.id} className="hover:bg-gray-50">
+                                                    <td className="px-3 py-2 font-medium text-gray-900">{bill.vendorName}</td>
+                                                    <td className="px-3 py-2 text-right font-semibold">₹{bill.amount.toLocaleString("en-IN")}</td>
+                                                    <td className="px-3 py-2 text-right text-gray-500">₹{bill.paidAmount.toLocaleString("en-IN")}</td>
+                                                    <td className="px-3 py-2">
+                                                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium capitalize ${
+                                                            bill.status === "paid" ? "bg-green-100 text-green-700" :
+                                                            bill.status === "overdue" ? "bg-red-100 text-red-700" :
+                                                            "bg-gray-100 text-gray-600"
+                                                        }`}>{bill.status}</span>
+                                                    </td>
+                                                    <td className="px-3 py-2 text-xs text-gray-400">
+                                                        {bill.dueDate ? new Date(bill.dueDate).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "-"}
+                                                    </td>
+                                                    <td className="px-3 py-2">
+                                                        {bill.status !== "paid" && (
+                                                            <Button size="sm" variant="outline" className="h-6 text-xs"
+                                                                onClick={() => {
+                                                                    setAcctPaymentTarget({ type: "bill", id: bill.id, outstanding: bill.amount - bill.paidAmount });
+                                                                    setAcctPaymentAmount(String(bill.amount - bill.paidAmount));
+                                                                    setAcctPaymentMethod("cash");
+                                                                    setAcctPaymentError("");
+                                                                }}
+                                                            >Mark Paid</Button>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Project Budgets */}
+                        <div>
+                            <h3 className="text-sm font-semibold text-gray-700 mb-2 flex items-center gap-1.5">
+                                <Briefcase className="h-4 w-4 text-gray-400" />
+                                Project Budgets
+                            </h3>
+                            {allProjects.length === 0 ? (
+                                <EmptyState icon={<Briefcase className="h-8 w-8 text-gray-300" />} message="No projects yet." />
+                            ) : (
+                                <div className="overflow-x-auto rounded-lg border">
+                                    <table className="w-full text-sm">
+                                        <thead className="bg-gray-50 text-xs text-gray-500 uppercase">
+                                            <tr>
+                                                <th className="px-3 py-2 text-left">Project</th>
+                                                <th className="px-3 py-2 text-left">Client</th>
+                                                <th className="px-3 py-2 text-right">Contract</th>
+                                                <th className="px-3 py-2 text-right">Invoiced</th>
+                                                <th className="px-3 py-2 text-right">Collected</th>
+                                                <th className="px-3 py-2 text-left">Health</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y bg-white">
+                                            {allProjects.map((proj) => {
+                                                const fin = getProjectFinanceSummary(proj.id);
+                                                const health = proj.healthStatus ?? "on_track";
+                                                return (
+                                                    <tr key={proj.id} className="hover:bg-gray-50">
+                                                        <td className="px-3 py-2 font-medium text-gray-900 max-w-[160px] truncate">
+                                                            {proj.projectName || proj.clientName}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-gray-600 max-w-[120px] truncate">{proj.clientName}</td>
+                                                        <td className="px-3 py-2 text-right font-semibold text-gray-900">
+                                                            {proj.totalAmount >= 100000
+                                                                ? `₹${(proj.totalAmount / 100000).toFixed(1)}L`
+                                                                : `₹${proj.totalAmount.toLocaleString("en-IN")}`}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right text-gray-500">
+                                                            {fin.totalInvoiced >= 100000
+                                                                ? `₹${(fin.totalInvoiced / 100000).toFixed(1)}L`
+                                                                : `₹${fin.totalInvoiced.toLocaleString("en-IN")}`}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right text-green-700 font-medium">
+                                                            {fin.totalReceived >= 100000
+                                                                ? `₹${(fin.totalReceived / 100000).toFixed(1)}L`
+                                                                : `₹${fin.totalReceived.toLocaleString("en-IN")}`}
+                                                        </td>
+                                                        <td className="px-3 py-2">
+                                                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                                                                health === "on_track" ? "bg-green-100 text-green-700" :
+                                                                health === "at_risk"  ? "bg-amber-100 text-amber-700" :
+                                                                "bg-red-100 text-red-700"
+                                                            }`}>
+                                                                {health === "on_track" ? "On Track" : health === "at_risk" ? "At Risk" : "Delayed"}
+                                                            </span>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
                     </TabsContent>
 
                     {/* ── GENERAL (fallback) ── */}
@@ -561,6 +819,41 @@ export default function EmployeeDashboard() {
                     </TabsContent>
                 </Tabs>
             </main>
+
+            {/* Accountant Payment Dialog */}
+            <Dialog open={!!acctPaymentTarget} onOpenChange={(open) => { if (!open) setAcctPaymentTarget(null); }}>
+                <DialogContent className="max-w-sm">
+                    <DialogHeader>
+                        <DialogTitle>{acctPaymentTarget?.type === "invoice" ? "Record Payment" : "Mark Bill Paid"}</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-3 py-2">
+                        {acctPaymentTarget && (
+                            <p className="text-sm text-gray-500">Outstanding: ₹{acctPaymentTarget.outstanding.toLocaleString("en-IN")}</p>
+                        )}
+                        {acctPaymentError && <p className="text-sm text-red-600">{acctPaymentError}</p>}
+                        <Input
+                            type="number"
+                            placeholder="Amount (₹)"
+                            value={acctPaymentAmount}
+                            onChange={(e) => { setAcctPaymentAmount(e.target.value); setAcctPaymentError(""); }}
+                        />
+                        <Select value={acctPaymentMethod} onValueChange={(v) => setAcctPaymentMethod(v as Payment["method"])}>
+                            <SelectTrigger className="text-sm"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                                {(["cash", "bank_transfer", "upi", "cheque", "card", "other"] as const).map((m) => (
+                                    <SelectItem key={m} value={m} className="capitalize">{m.replace(/_/g, " ")}</SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    </div>
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setAcctPaymentTarget(null)}>Cancel</Button>
+                        <Button onClick={handleAcctPayment} disabled={acctPaymentSaving} className="bg-cyan-600 hover:bg-cyan-700 text-white">
+                            {acctPaymentSaving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}Save
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
 
             {/* Status Update Dialog */}
             <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>

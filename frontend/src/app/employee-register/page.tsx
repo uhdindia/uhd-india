@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Briefcase, User, Search, CheckCircle2 } from "lucide-react";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 
 interface TenantInfo {

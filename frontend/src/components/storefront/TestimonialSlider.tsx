@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Quote } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Testimonial } from "@/types/website";
 
 interface TestimonialSliderProps {
@@ -36,10 +36,11 @@ export default function TestimonialSlider({ testimonials, accentColor = "#f59e0b
                             }`}
                     >
                         <div className="text-center max-w-3xl px-8">
-                            <Quote
-                                className="h-12 w-12 mx-auto mb-6 opacity-30"
-                                style={{ color: accentColor }}
-                            />
+                            <div className="flex justify-center mb-6">
+                                <svg width="48" height="36" viewBox="0 0 48 36" fill="none" style={{ opacity: 0.25 }}>
+                                    <path d="M0 36V22.5C0 10.08 6.72 3.06 20.16 0L22.08 3.6C15.84 5.4 12.24 9.12 11.28 14.76H18V36H0ZM26 36V22.5C26 10.08 32.72 3.06 46.16 0L48 3.6C41.76 5.4 38.16 9.12 37.2 14.76H44V36H26Z" fill={accentColor}/>
+                                </svg>
+                            </div>
                             <p className="text-2xl md:text-3xl font-medium leading-relaxed mb-8 text-gray-800">
                                 "{testimonial.reviewText}"
                             </p>

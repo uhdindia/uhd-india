@@ -27,6 +27,8 @@ export interface StorefrontOrder {
     assignedTo?: string;
     // Task attachments (drawings) from linked project
     attachments?: Array<{ name: string; url: string; taskName: string }>;
+    // Linked project ID (if estimate was converted to a project)
+    projectId?: string | null;
 }
 
 export function useStorefrontOrders({
@@ -49,7 +51,12 @@ export function useStorefrontOrders({
             const headers: HeadersInit = {};
             if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
 
-            fetch(`/api/my-estimates?tenantId=${encodeURIComponent(tenantId)}`, { headers })
+            // For storefront OTP users (no JWT), pass email as query param
+            const emailParam = !idToken && userEmail
+                ? `&email=${encodeURIComponent(userEmail)}`
+                : "";
+
+            fetch(`/api/my-estimates?tenantId=${encodeURIComponent(tenantId)}${emailParam}`, { headers })
                 .then((r) => {
                     if (r.status === 401) {
                         // Token expired — show empty state; user must re-login

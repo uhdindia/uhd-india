@@ -2,7 +2,7 @@
 
 import { useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import { can as canCheck, PermissionAction } from "@/lib/permissions";
 import { useAuth } from "./useAuth";
 
@@ -32,15 +32,16 @@ async function resolveUserFromDb(userId: string): Promise<ResolvedUser> {
     .from("users")
     .select("role,tenant_id")
     .eq("id", userId)
-    .single();
+    .maybeSingle();
 
-  if (!userData) return { userType: null, tenantId: null, roles: [], employeeId: null };
+  // No row in users table → treat as owner (single-tenant fallback, matches useAuth behaviour)
+  if (!userData) return { userType: "owner", tenantId: null, roles: ["owner"], employeeId: null };
 
   if (userData.role === "superadmin") {
     return { userType: "superadmin", tenantId: null, roles: ["owner"], employeeId: null };
   }
 
-  if (userData.role === "admin") {
+  if (userData.role === "admin" || userData.role === "owner") {
     return { userType: "owner", tenantId: userData.tenant_id, roles: ["owner"], employeeId: null };
   }
 

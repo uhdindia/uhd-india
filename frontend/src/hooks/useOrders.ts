@@ -2,7 +2,9 @@
 
 import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
+import { ordersApi } from "@/lib/api/orders";
+import { COMPANY_ID } from "@/lib/constants";
 
 export interface Order {
     id: string;
@@ -22,7 +24,6 @@ export interface Order {
     assignedTo?: string;
     leadId?: string;
     validUntil?: string;
-    // Legacy compat aliases
     clientName?: string;
     clientPhone?: string;
     clientEmail?: string;
@@ -101,14 +102,8 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
 
     const updateOrderStatus = useCallback(
         async (orderId: string, status: "draft" | "sent" | "approved" | "rejected") => {
-            if (!tenantId) return false;
             try {
-                const { error } = await getSupabase()
-                    .from("estimates")
-                    .update({ status })
-                    .eq("id", orderId)
-                    .eq("tenant_id", tenantId);
-                if (error) throw error;
+                await ordersApi.updateStatus(orderId, status);
                 invalidate();
                 return true;
             } catch (error) {
@@ -116,24 +111,13 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
                 return false;
             }
         },
-        [tenantId, invalidate]
+        [invalidate]
     );
 
     const updateOrderDetails = useCallback(
         async (orderId: string, updates: Partial<Order>) => {
-            if (!tenantId) return false;
             try {
-                const dbUpdates: Record<string, any> = {};
-                if (updates.assignedTo !== undefined) dbUpdates.assigned_to = updates.assignedTo;
-                if (updates.status !== undefined) dbUpdates.status = updates.status;
-                if (updates.pdfUrl !== undefined) dbUpdates.pdf_url = updates.pdfUrl;
-                if (updates.totalAmount !== undefined) dbUpdates.total_amount = updates.totalAmount;
-                const { error } = await getSupabase()
-                    .from("estimates")
-                    .update(dbUpdates)
-                    .eq("id", orderId)
-                    .eq("tenant_id", tenantId);
-                if (error) throw error;
+                await ordersApi.update(orderId, updates);
                 invalidate();
                 return true;
             } catch (error) {
@@ -141,7 +125,7 @@ export function useOrders(tenantId: string | null, storeId?: string | null) {
                 return false;
             }
         },
-        [tenantId, invalidate]
+        [invalidate]
     );
 
     return { orders, stats, loading, updateOrderStatus, updateOrderDetails };

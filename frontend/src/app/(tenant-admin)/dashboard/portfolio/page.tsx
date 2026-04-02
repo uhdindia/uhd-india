@@ -34,9 +34,12 @@ export default function PortfolioPage() {
         location: "",
         completionDate: "",
         description: "",
+        youtubeUrl: "",
     });
     const [selectedImage, setSelectedImage] = useState<File | null>(null);
     const [imagePreview, setImagePreview] = useState<string>("");
+    const [selectedModel, setSelectedModel] = useState<File | null>(null);
+    const modelInputRef = useRef<HTMLInputElement>(null);
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         const { name, value } = e.target;
@@ -62,9 +65,11 @@ export default function PortfolioPage() {
             location: "",
             completionDate: "",
             description: "",
+            youtubeUrl: "",
         });
         setSelectedImage(null);
         setImagePreview("");
+        setSelectedModel(null);
     };
 
     const handleSubmit = async () => {
@@ -81,13 +86,16 @@ export default function PortfolioPage() {
 
         try {
             let imageUrl = "";
+            let modelUrl = "";
 
-            // Upload image if selected
             if (selectedImage) {
                 imageUrl = await uploadImage(selectedImage, tenant.id, "portfolio");
             }
 
-            // Add Project to Firestore
+            if (selectedModel) {
+                modelUrl = await uploadImage(selectedModel, tenant.id, "portfolio/models");
+            }
+
             await addItem({
                 title: formData.title.trim(),
                 category: formData.category || "General",
@@ -95,6 +103,8 @@ export default function PortfolioPage() {
                 completionDate: formData.completionDate || new Date().getFullYear().toString(),
                 description: formData.description || "",
                 afterImageUrl: imageUrl || undefined,
+                youtubeUrl: formData.youtubeUrl.trim() || undefined,
+                modelUrl: modelUrl || undefined,
                 showOnHomepage: false,
                 sortOrder: 0,
             });
@@ -255,6 +265,45 @@ export default function PortfolioPage() {
                                     className="border-gray-200 min-h-[80px]"
                                 />
                             </div>
+
+                            <div>
+                                <Label className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2 block">
+                                    YouTube Video URL (optional)
+                                </Label>
+                                <Input
+                                    name="youtubeUrl"
+                                    value={formData.youtubeUrl}
+                                    onChange={handleInputChange}
+                                    placeholder="https://www.youtube.com/embed/..."
+                                    className="border-gray-200"
+                                />
+                                <p className="text-[11px] text-gray-400 mt-1">Use an unlisted YouTube video embed URL</p>
+                            </div>
+
+                            <div>
+                                <Label className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2 block">
+                                    3D Model (.glb / .gltf) (optional)
+                                </Label>
+                                <div
+                                    className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-gray-200 cursor-pointer hover:border-gray-300 bg-gray-50 transition-colors"
+                                    onClick={() => modelInputRef.current?.click()}
+                                >
+                                    <span className="text-2xl">🧊</span>
+                                    <div>
+                                        <p className="text-sm font-medium text-gray-700">
+                                            {selectedModel ? selectedModel.name : "Click to upload 3D model"}
+                                        </p>
+                                        <p className="text-xs text-gray-400">.glb, .gltf, .obj — Max 20 MB</p>
+                                    </div>
+                                    <input
+                                        ref={modelInputRef}
+                                        type="file"
+                                        accept=".glb,.gltf,.obj"
+                                        className="hidden"
+                                        onChange={(e) => setSelectedModel(e.target.files?.[0] ?? null)}
+                                    />
+                                </div>
+                            </div>
                         </div>
 
                         <div className="border-t border-gray-100 px-6 py-4 bg-gray-50 flex justify-end gap-3">
@@ -295,6 +344,16 @@ export default function PortfolioPage() {
                                     alt={project.title}
                                     className="w-full h-full object-cover transition-transform group-hover:scale-105"
                                 />
+                            ) : project.youtubeUrl ? (
+                                <div className="flex flex-col items-center gap-1 text-gray-400">
+                                    <span className="text-4xl">▶️</span>
+                                    <span className="text-xs">YouTube video</span>
+                                </div>
+                            ) : project.modelUrl ? (
+                                <div className="flex flex-col items-center gap-1 text-gray-400">
+                                    <span className="text-4xl">🧊</span>
+                                    <span className="text-xs">3D model</span>
+                                </div>
                             ) : (
                                 <ImageIcon className="h-12 w-12 text-gray-300" />
                             )}

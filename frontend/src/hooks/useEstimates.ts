@@ -1,7 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
+import { COMPANY_ID } from "@/lib/constants";
 
 export interface Estimate {
   id: string;
@@ -18,12 +19,12 @@ export interface Estimate {
 
 export function useEstimates(tenantId: string | null) {
   const { data: estimates = [], isLoading: loading } = useQuery({
-    queryKey: ["estimates", tenantId],
+    queryKey: ["estimates"],
     queryFn: async () => {
       const { data } = await getSupabase()
         .from("estimates")
         .select("id,customer_info,project_summary,total_amount,status,created_at,pdf_url,assigned_to")
-        .eq("tenant_id", tenantId!)
+        .eq("tenant_id", COMPANY_ID)
         .order("created_at", { ascending: false })
         .limit(200);
       return (data || []).map((r: any): Estimate => ({
@@ -36,10 +37,10 @@ export function useEstimates(tenantId: string | null) {
         status: r.status || "pending",
         createdAt: r.created_at,
         pdfLink: r.pdf_url ?? undefined,
-        tenantId: tenantId!,
+        tenantId: COMPANY_ID,
       }));
     },
-    enabled: !!tenantId,
+    enabled: true,
   });
 
   return { estimates, loading };

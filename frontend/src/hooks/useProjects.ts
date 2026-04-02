@@ -1,54 +1,59 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
-import type { Project, ActivityLogEntry } from "@/lib/services/projectService";
-import { logActivity } from "@/lib/services/projectService";
-import type { Phase, Task, TaskAttachment, TaskComment } from "@/lib/services/taskTemplates";
+import { getSupabase } from "@/lib/supabase/client";
+import type { Project, ActivityLogEntry, CreateProjectDirectData } from "@/lib/types/project";
+
+export type { CreateProjectDirectData };
+import type { Phase, Task } from "@/lib/services/taskTemplates";
 
 export type { Project };
 
-// Supabase migration:
-//   - projects stored in public.projects table
-//   - phases stored as JSONB array in projects.phases column
-//   - no subcollections needed
-//   - tenantId param kept for backward compat but ignored internally
+// ---------------------------------------------------------------------------
+// Map DB row → Project (phases start empty; loaded on detail open)
+// ---------------------------------------------------------------------------
 
 function mapRowToProject(row: any): Project {
+  let planData: Record<string, any> = {};
+  try { planData = row.plan ? JSON.parse(row.plan) : {}; } catch { /* ignore */ }
+
   return {
     id: row.id,
     tenantId: "",
     leadId: row.lead_id ?? "",
     estimateId: undefined,
-    clientName: row.name ?? "",
-    clientEmail: "",
-    clientPhone: "",
-    clientCity: undefined,
-    totalAmount: Number(row.budget) || 0,
+    clientName: row.client_name ?? row.name ?? "",
+    clientEmail: row.client_email ?? "",
+    clientPhone: row.client_phone ?? "",
+    clientCity: row.client_city ?? undefined,
+    totalAmount: Number(row.total_amount) || Number(row.budget) || 0,
     status: row.status ?? "planning",
-    projectName: row.name ?? "",
-    assignedDesigner: undefined,
-    assignedSupervisor: undefined,
+    projectName: row.project_name ?? row.name ?? "",
+    projectType: row.project_type ?? planData.project_type ?? undefined,
+    carpetArea: row.carpet_area ? Number(row.carpet_area) : undefined,
+    rooms: planData.rooms ?? undefined,
+    stylePreference: planData.style_preference ?? undefined,
+    specialRequirements: planData.special_requirements ?? undefined,
+    description: planData.description ?? undefined,
+    assignedDesigner: row.assigned_designer ?? undefined,
+    assignedSupervisor: row.assigned_supervisor ?? planData.assigned_supervisor ?? undefined,
+    assignedAccountant: row.assigned_accountant ?? planData.assigned_accountant ?? undefined,
     assignedTo: row.assigned_to ?? undefined,
-    phases: Array.isArray(row.phases)
-      ? row.phases
-      : row.phases
-      ? JSON.parse(row.phases)
-      : [],
+    phases: [],
     startDate: row.start_date ?? undefined,
-    expectedEndDate: row.end_date ?? undefined,
+    expectedEndDate: row.expected_end_date ?? row.end_date ?? undefined,
     completedDate: undefined,
     createdAt: row.created_at ?? "",
     updatedAt: row.updated_at,
     timeline: [],
-    projectProgress: row.progress ?? 0,
+    projectProgress: row.project_progress ?? row.progress ?? 0,
     healthStatus: row.health_status ?? "on_track",
   };
 }
 
 // ---------------------------------------------------------------------------
-// Enrichment: progress, overdue, health (computed from tasks in JSONB phases)
+// Enrichment: progress, overdue, health (computed from normalized phases)
 // ---------------------------------------------------------------------------
 
 function enrichProjects(rawProjects: Project[]): Project[] {
@@ -98,7 +103,7 @@ function enrichProjects(rawProjects: Project[]): Project[] {
               0
             ) / enrichedPhases.length
           )
-        : 0;
+        : (project.projectProgress ?? 0);
 
     const anyPhaseDelayed = enrichedPhases.some((p) => p.isDelayed);
     const healthStatus: "on_track" | "at_risk" | "delayed" = anyPhaseDelayed
@@ -140,16 +145,35 @@ export function useProjects(tenantId?: string | null) {
   const queryClient = useQueryClient();
   const qk = ["projects"] as const;
 
+  // Track whether auth session is ready before enabling the query
+  const [authToken, setAuthToken] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    getSupabase().auth.getSession().then(({ data: { session } }) => {
+      setAuthToken(session?.access_token ?? null);
+    });
+    const { data: { subscription } } = getSupabase().auth.onAuthStateChange((_event, session) => {
+      setAuthToken(session?.access_token ?? null);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
   const { data: projects = [], isLoading: loading } = useQuery({
     queryKey: qk,
+    enabled: authToken !== undefined, // wait until auth is resolved
     queryFn: async () => {
-      const supabase = getSupabase();
-      const { data } = await supabase
-        .from("projects")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(50);
-      const raw = (data ?? []).map(mapRowToProject);
+      // Re-read session at query time in case token refreshed
+      const { data: { session } } = await getSupabase().auth.getSession();
+      const token = session?.access_token;
+      if (!token) return [];
+      const res = await fetch("/api/projects", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        console.error("[useProjects] GET /api/projects failed:", res.status, await res.text().catch(() => ""));
+        return [];
+      }
+      const { projects: rows } = await res.json();
+      const raw = (rows ?? []).map(mapRowToProject);
       return enrichProjects(raw);
     },
     staleTime: 30000,
@@ -159,6 +183,14 @@ export function useProjects(tenantId?: string | null) {
     () => queryClient.invalidateQueries({ queryKey: qk }),
     [queryClient]
   );
+
+  // -----------------------------------------------------------------------
+  // getAuthToken — shared helper
+  // -----------------------------------------------------------------------
+  const getAuthToken = async (): Promise<string | null> => {
+    const { data: { session } } = await getSupabase().auth.getSession();
+    return session?.access_token ?? null;
+  };
 
   const stats = useMemo(() => {
     return {
@@ -183,34 +215,54 @@ export function useProjects(tenantId?: string | null) {
   }, [projects]);
 
   // -----------------------------------------------------------------------
+  // reloadProjectDetail — fetch full project with phases/tasks/attachments
+  // -----------------------------------------------------------------------
+  const reloadProjectDetail = useCallback(
+    async (projectId: string): Promise<Project | null> => {
+      try {
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return null;
+        const { project: raw } = await res.json();
+        if (!raw) return null;
+        const mapped = mapRowToProject(raw);
+        // Phases already enriched server-side — attach them back
+        mapped.phases = raw.phases ?? [];
+        return mapped;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  // -----------------------------------------------------------------------
   // updateProject
   // -----------------------------------------------------------------------
   const updateProject = useCallback(
     async (projectId: string, updates: Partial<Project>) => {
       try {
-        const supabase = getSupabase();
-        const dbUpdates: Record<string, any> = {
-          updated_at: new Date().toISOString(),
-        };
-        if (updates.status !== undefined) dbUpdates.status = updates.status;
-        if (updates.projectName !== undefined) dbUpdates.name = updates.projectName;
-        if (updates.startDate !== undefined) dbUpdates.start_date = updates.startDate;
-        if (updates.expectedEndDate !== undefined) dbUpdates.end_date = updates.expectedEndDate;
-        if (updates.completedDate !== undefined) dbUpdates.completed_date = updates.completedDate;
-        if (updates.clientName !== undefined) dbUpdates.name = updates.clientName;
-        if (updates.projectProgress !== undefined) dbUpdates.progress = updates.projectProgress;
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(updates),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || "Update failed");
+        }
 
-        const { error } = await supabase
-          .from("projects")
-          .update(dbUpdates)
-          .eq("id", projectId);
-        if (error) throw error;
-
-        logActivity(tenantId ?? "", projectId, {
-          action: "Project updated",
-          entityType: "project",
-          entityId: projectId,
-        }).catch(() => {});
+        void fetch(`/api/projects/${projectId}/activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ action: "Project updated", entityType: "project", entityId: projectId }),
+        });
 
         if (updates.status !== undefined) {
           const project = projects.find((p) => p.id === projectId);
@@ -239,53 +291,27 @@ export function useProjects(tenantId?: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // updatePhase — reads phases JSONB, finds phase, updates status, writes back
+  // updatePhase → calls PATCH /api/projects/[id]/phase
   // -----------------------------------------------------------------------
   const updatePhase = useCallback(
     async (projectId: string, phaseId: string, newStatus: Phase["status"]) => {
       try {
-        const supabase = getSupabase();
-        const { data: row, error: fetchErr } = await supabase
-          .from("projects")
-          .select("phases, name, client_email, client_name")
-          .eq("id", projectId)
-          .single();
-        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}/phase`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ phase_id: phaseId, status: newStatus }),
+        });
+        if (!res.ok) throw new Error("Failed to update phase");
 
-        const phases: Phase[] = Array.isArray(row.phases)
-          ? row.phases
-          : JSON.parse(row.phases ?? "[]");
-        const updatedPhases = phases.map((ph) =>
-          ph.id === phaseId ? { ...ph, status: newStatus } : ph
-        );
-
-        const { error: updateErr } = await supabase
-          .from("projects")
-          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
-          .eq("id", projectId);
-        if (updateErr) throw updateErr;
-
-        const phaseName = phases.find((p) => p.id === phaseId)?.name || "Unknown";
-
-        logActivity(tenantId ?? "", projectId, {
-          action: `Phase "${phaseName}" marked as ${newStatus}`,
-          entityType: "phase",
-          entityId: phaseId,
-        }).catch(() => {});
-
-        const clientEmail = row.client_email;
-        if (clientEmail) {
-          sendStatusNotification({
-            tenantId: tenantId ?? "",
-            projectId,
-            clientEmail,
-            clientName: row.client_name || "",
-            projectName: row.name || "",
-            statusType: "phase",
-            entityName: phaseName,
-            newStatus,
-          });
-        }
+        void fetch(`/api/projects/${projectId}/activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ action: `Phase marked as ${newStatus}`, entityType: "phase", entityId: phaseId }),
+        });
 
         invalidate();
         return true;
@@ -298,94 +324,44 @@ export function useProjects(tenantId?: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // updateTask — reads phases JSONB, finds task within phase, updates,
-  //             auto-syncs progress<->status, auto-updates phase status
+  // updateTask → calls PATCH /api/projects/[id]/task
   // -----------------------------------------------------------------------
   const updateTask = useCallback(
     async (
       projectId: string,
-      phaseId: string,
+      _phaseId: string,
       taskId: string,
       updates: Partial<Task>
     ) => {
       try {
-        const supabase = getSupabase();
-        const { data: row, error: fetchErr } = await supabase
-          .from("projects")
-          .select("phases")
-          .eq("id", projectId)
-          .single();
-        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
+        const token = await getAuthToken();
 
-        const phases: Phase[] = Array.isArray(row.phases)
-          ? row.phases
-          : JSON.parse(row.phases ?? "[]");
+        const apiUpdates: Record<string, any> = {};
+        if (updates.status !== undefined) apiUpdates.status = updates.status;
+        if (updates.progress !== undefined) apiUpdates.progress = updates.progress;
+        if (updates.notes !== undefined) apiUpdates.notes = updates.notes;
+        if (updates.assignedTo !== undefined) apiUpdates.assigned_to = updates.assignedTo;
+        if (updates.dueDate !== undefined) apiUpdates.due_date = updates.dueDate;
 
-        const updatedPhases = phases.map((phase) => {
-          if (phase.id !== phaseId) return phase;
-
-          const updatedTasks = phase.tasks.map((task) => {
-            if (task.id !== taskId) return task;
-
-            let updatedTask = { ...task };
-
-            if (updates.name !== undefined) updatedTask.name = updates.name;
-            if (updates.notes !== undefined) updatedTask.notes = updates.notes;
-            if (updates.assignedTo !== undefined) updatedTask.assignedTo = updates.assignedTo;
-            if (updates.dueDate !== undefined) updatedTask.dueDate = updates.dueDate;
-
-            // Progress-status auto-sync
-            if (updates.progress !== undefined) {
-              updatedTask.progress = updates.progress;
-              if (updates.progress === 100) {
-                updatedTask.status = "completed";
-                updatedTask.completedAt = new Date().toISOString();
-              } else if (updates.progress > 0) {
-                updatedTask.status = "in_progress";
-                updatedTask.completedAt = undefined;
-              } else {
-                updatedTask.status = "pending";
-                updatedTask.completedAt = undefined;
-              }
-            } else if (updates.status !== undefined) {
-              updatedTask.status = updates.status;
-              if (updates.status === "completed") {
-                updatedTask.progress = 100;
-                updatedTask.completedAt = new Date().toISOString();
-              }
-            }
-
-            return updatedTask;
-          });
-
-          // Auto-update phase status from all tasks
-          const allCompleted = updatedTasks.every((t) => t.status === "completed");
-          const anyActive = updatedTasks.some(
-            (t) => t.status === "in_progress" || t.status === "completed"
-          );
-          const phaseStatus = allCompleted
-            ? "completed"
-            : anyActive
-            ? "in_progress"
-            : "pending";
-
-          return { ...phase, tasks: updatedTasks, status: phaseStatus };
+        const res = await fetch(`/api/projects/${projectId}/task`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ task_id: taskId, updates: apiUpdates }),
         });
+        if (!res.ok) throw new Error("Failed to update task");
 
-        const { error: updateErr } = await supabase
-          .from("projects")
-          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
-          .eq("id", projectId);
-        if (updateErr) throw updateErr;
-
-        logActivity(tenantId ?? "", projectId, {
-          action:
-            updates.progress !== undefined
-              ? `Task progress updated to ${updates.progress}%`
-              : `Task "${updates.status === "completed" ? "completed" : "updated"}"`,
-          entityType: "task",
-          entityId: taskId,
-        }).catch(() => {});
+        void fetch(`/api/projects/${projectId}/activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({
+            action: updates.progress !== undefined ? `Task progress updated to ${updates.progress}%` : `Task ${updates.status === "completed" ? "completed" : "updated"}`,
+            entityType: "task",
+            entityId: taskId,
+          }),
+        });
 
         invalidate();
         return true;
@@ -398,70 +374,52 @@ export function useProjects(tenantId?: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // addTaskAttachment — uploads via /api/upload, updates task attachments in JSONB
+  // addTaskAttachment → upload to /api/upload, then POST /api/projects/[id]/attachment
   // -----------------------------------------------------------------------
   const addTaskAttachment = useCallback(
     async (
       projectId: string,
-      phaseId: string,
+      _phaseId: string,
       taskId: string,
       file: File,
       uploadedBy: string
     ) => {
       try {
+        const token = await getAuthToken();
+
+        // 1. Upload file to Cloudinary via /api/upload
         const formData = new FormData();
         formData.append("file", file);
         formData.append("folder", "projects");
-        const uploadRes = await fetch("/api/upload", { method: "POST", body: formData });
+        const uploadRes = await fetch("/api/upload", {
+          method: "POST",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: formData,
+        });
         if (!uploadRes.ok) throw new Error("Upload failed");
         const { url } = await uploadRes.json();
 
-        const supabase = getSupabase();
-        const { data: row, error: fetchErr } = await supabase
-          .from("projects")
-          .select("phases")
-          .eq("id", projectId)
-          .single();
-        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
-
-        const phases: Phase[] = Array.isArray(row.phases)
-          ? row.phases
-          : JSON.parse(row.phases ?? "[]");
-
-        const newAttachment: TaskAttachment = {
-          name: file.name,
-          url,
-          uploadedAt: new Date().toISOString(),
-          uploadedBy,
-        };
-
-        const updatedPhases = phases.map((phase) => {
-          if (phase.id !== phaseId) return phase;
-          return {
-            ...phase,
-            tasks: phase.tasks.map((task) => {
-              if (task.id !== taskId) return task;
-              return {
-                ...task,
-                attachments: [...(task.attachments ?? []), newAttachment],
-              };
-            }),
-          };
+        // 2. Save attachment record
+        const res = await fetch(`/api/projects/${projectId}/attachment`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            task_id: taskId,
+            name: file.name,
+            url,
+            uploaded_by: uploadedBy,
+          }),
         });
+        if (!res.ok) throw new Error("Failed to save attachment");
 
-        const { error: updateErr } = await supabase
-          .from("projects")
-          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
-          .eq("id", projectId);
-        if (updateErr) throw updateErr;
-
-        logActivity(tenantId ?? "", projectId, {
-          action: `File "${file.name}" uploaded to task`,
-          entityType: "attachment",
-          entityId: taskId,
-          performedBy: uploadedBy,
-          metadata: { fileName: file.name, url },
-        }).catch(() => {});
+        void fetch(`/api/projects/${projectId}/activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ action: `File "${file.name}" uploaded to task`, entityType: "attachment", entityId: taskId, performedBy: uploadedBy, metadata: { fileName: file.name, url } }),
+        });
 
         invalidate();
         return true;
@@ -474,12 +432,12 @@ export function useProjects(tenantId?: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // addTaskComment — updates task comments array in JSONB
+  // addTaskComment → POST /api/projects/[id]/comment
   // -----------------------------------------------------------------------
   const addTaskComment = useCallback(
     async (
       projectId: string,
-      phaseId: string,
+      _phaseId: string,
       taskId: string,
       text: string,
       authorId: string,
@@ -487,54 +445,28 @@ export function useProjects(tenantId?: string | null) {
       isInternal: boolean
     ) => {
       try {
-        const supabase = getSupabase();
-        const { data: row, error: fetchErr } = await supabase
-          .from("projects")
-          .select("phases")
-          .eq("id", projectId)
-          .single();
-        if (fetchErr || !row) throw fetchErr ?? new Error("Project not found");
-
-        const phases: Phase[] = Array.isArray(row.phases)
-          ? row.phases
-          : JSON.parse(row.phases ?? "[]");
-
-        const newComment: TaskComment = {
-          id: crypto.randomUUID(),
-          text,
-          authorId,
-          authorName,
-          createdAt: new Date().toISOString(),
-          isInternal,
-        };
-
-        const updatedPhases = phases.map((phase) => {
-          if (phase.id !== phaseId) return phase;
-          return {
-            ...phase,
-            tasks: phase.tasks.map((task) => {
-              if (task.id !== taskId) return task;
-              return {
-                ...task,
-                comments: [...(task.comments ?? []), newComment],
-              };
-            }),
-          };
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}/comment`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            task_id: taskId,
+            text,
+            author_id: authorId,
+            author_name: authorName,
+            is_internal: isInternal,
+          }),
         });
+        if (!res.ok) throw new Error("Failed to save comment");
 
-        const { error: updateErr } = await supabase
-          .from("projects")
-          .update({ phases: updatedPhases, updated_at: new Date().toISOString() })
-          .eq("id", projectId);
-        if (updateErr) throw updateErr;
-
-        logActivity(tenantId ?? "", projectId, {
-          action: `Comment added to task${isInternal ? " (internal)" : ""}`,
-          entityType: "comment",
-          entityId: taskId,
-          performedBy: authorId,
-          performedByName: authorName,
-        }).catch(() => {});
+        void fetch(`/api/projects/${projectId}/activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ action: `Comment added to task${isInternal ? " (internal)" : ""}`, entityType: "comment", entityId: taskId, performedBy: authorId, performedByName: authorName }),
+        });
 
         invalidate();
         return true;
@@ -547,35 +479,36 @@ export function useProjects(tenantId?: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // assignRole — maps role to DB column, updates, sends email notification
+  // assignRole — updates DB column, sends email notification
   // -----------------------------------------------------------------------
   const assignRole = useCallback(
     async (
       projectId: string,
-      role: "designer" | "supervisor" | "manager",
+      role: "designer" | "supervisor" | "accountant" | "manager",
       userId: string,
       name: string,
       email?: string
     ) => {
       try {
-        const supabase = getSupabase();
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}/assign-role`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ role, userId }),
+        });
+        if (!res.ok) {
+          const json = await res.json().catch(() => ({}));
+          throw new Error(json.error ?? "Failed to assign role");
+        }
 
-        // All roles map to assigned_to for now (single-company app)
-        const { error } = await supabase
-          .from("projects")
-          .update({
-            assigned_to: userId,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", projectId);
-        if (error) throw error;
-
-        logActivity(tenantId ?? "", projectId, {
-          action: `${role.charAt(0).toUpperCase() + role.slice(1)} assigned: ${name}`,
-          entityType: "project",
-          entityId: projectId,
-          metadata: { role, userId, name },
-        }).catch(() => {});
+        void fetch(`/api/projects/${projectId}/activity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ action: `${role.charAt(0).toUpperCase() + role.slice(1)} assigned: ${name}`, entityType: "project", entityId: projectId, metadata: { role, userId, name } }),
+        });
 
         if (email) {
           const project = projects.find((p) => p.id === projectId);
@@ -604,15 +537,68 @@ export function useProjects(tenantId?: string | null) {
   );
 
   // -----------------------------------------------------------------------
-  // fetchActivityLog — no activity_log subcollection in Supabase schema
+  // fetchActivityLog — calls GET /api/projects/[id]/activity
   // -----------------------------------------------------------------------
   const fetchActivityLog = useCallback(
-    async (_projectId: string): Promise<ActivityLogEntry[]> => {
-      // Activity is tracked via updated_at on the project row.
-      // Return empty array — callers handle missing logs gracefully.
-      return [];
+    async (projectId: string): Promise<ActivityLogEntry[]> => {
+      try {
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}/activity`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return [];
+        const { entries } = await res.json();
+        return (entries ?? []) as ActivityLogEntry[];
+      } catch {
+        return [];
+      }
     },
     []
+  );
+
+  // -----------------------------------------------------------------------
+  // deleteProject — calls DELETE /api/projects/[id]
+  // -----------------------------------------------------------------------
+  const deleteProject = useCallback(
+    async (projectId: string): Promise<boolean> => {
+      try {
+        const token = await getAuthToken();
+        const res = await fetch(`/api/projects/${projectId}`, {
+          method: "DELETE",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return false;
+        invalidate();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [invalidate]
+  );
+
+  // -----------------------------------------------------------------------
+  // createProject — manual project creation via server-side API route
+  // -----------------------------------------------------------------------
+  const createProject = useCallback(
+    async (data: CreateProjectDirectData): Promise<string> => {
+      const token = await getAuthToken();
+      const res = await fetch("/api/projects/create", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(data),
+      });
+
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to create project");
+
+      invalidate();
+      return json.projectId as string;
+    },
+    [invalidate]
   );
 
   return {
@@ -623,8 +609,11 @@ export function useProjects(tenantId?: string | null) {
     updatePhase,
     updateTask,
     fetchActivityLog,
+    deleteProject,
     addTaskAttachment,
     addTaskComment,
     assignRole,
+    createProject,
+    reloadProjectDetail,
   };
 }

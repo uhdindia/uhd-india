@@ -9,7 +9,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
-import { formatCurrency } from "@/lib/analyticsHelpers";
+import { formatCurrency } from "@/lib/utils/analyticsHelpers";
 
 interface AgingBucket {
   current: number;

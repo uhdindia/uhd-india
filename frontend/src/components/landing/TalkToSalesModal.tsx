@@ -13,7 +13,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
-import { getSupabase } from "@/lib/supabase";
 import { Loader2, CheckCircle } from "lucide-react";
 
 interface TalkToSalesModalProps {
@@ -39,13 +38,17 @@ export function TalkToSalesModal({ open, onOpenChange }: TalkToSalesModalProps) 
 
         setLoading(true);
         try {
-            // Fire-and-forget — ignore errors since enterprise_inquiries may not exist yet
-            void getSupabase().from("enterprise_inquiries").insert({
-                name: form.name,
-                company: form.company,
-                email: form.email,
-                phone: form.phone,
-                message: form.message,
+            // Create a consultation request via public API
+            void fetch("/api/consultations/public", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: form.name,
+                    company: form.company,
+                    email: form.email,
+                    phone: form.phone,
+                    message: form.message,
+                }),
             });
 
             setSuccess(true);

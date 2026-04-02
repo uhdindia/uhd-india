@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { X, Monitor, Tablet, Smartphone, RefreshCw, Globe } from "lucide-react";
-import { getTenantUrl } from "@/lib/tenantUrl";
+
 
 interface PreviewPanelProps {
     storeId: string;
@@ -25,7 +25,8 @@ export default function PreviewPanel({ storeId, open, onClose }: PreviewPanelPro
 
     if (!open) return null;
 
-    const previewUrl = `/${storeId}`;
+    // Single-tenant: storefront is always at the root
+    const previewUrl = "/";
 
     return (
         <div className="fixed inset-0 z-50 flex">
@@ -43,7 +44,9 @@ export default function PreviewPanel({ storeId, open, onClose }: PreviewPanelPro
                         <h3 className="font-semibold text-sm shrink-0">Preview</h3>
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground bg-gray-100 rounded-full px-3 py-1 truncate">
                             <Globe className="h-3 w-3 shrink-0" />
-                            <span className="truncate font-mono">{getTenantUrl(storeId)}</span>
+                            <span className="truncate font-mono">
+                                {typeof window !== "undefined" ? window.location.origin + "/" : "/"}
+                            </span>
                         </div>
                     </div>
                     <div className="flex items-center gap-1">

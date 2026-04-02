@@ -7,7 +7,7 @@ import {
   TimePreset,
   DateRange,
   getDateRangeForPreset,
-} from "@/lib/analyticsHelpers";
+} from "@/lib/utils/analyticsHelpers";
 
 const PRESETS: Array<{ label: string; value: TimePreset }> = [
   { label: "Today", value: "today" },

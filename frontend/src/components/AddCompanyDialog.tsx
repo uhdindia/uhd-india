@@ -12,8 +12,8 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
-import { getSupabase } from "@/lib/supabase";
-import { generateSlug } from "@/lib/firestoreHelpers";
+import { getSupabase } from "@/lib/supabase/client";
+import { generateSlug } from "@/lib/utils";
 import { validateTenantSlug } from "@/lib/reservedSlugs";
 
 interface AddCompanyDialogProps {

@@ -33,9 +33,7 @@ export type PermissionAction =
   | "manage_settings"
   | "upload_attachments"
   | "add_comments"
-  | "assign_roles"
-  | "view_contracts"
-  | "manage_contracts";
+  | "assign_roles";
 
 // Permission matrix
 const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
@@ -62,8 +60,6 @@ const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
     "manage_pricing",
     "upload_attachments",
     "add_comments",
-    "view_contracts",
-    "manage_contracts",
     // NOT: manage_settings, assign_roles
   ],
   owner: [
@@ -91,8 +87,6 @@ const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
     "upload_attachments",
     "add_comments",
     "assign_roles",
-    "view_contracts",
-    "manage_contracts",
   ],
   sales: [
     "view_dashboard",
@@ -112,7 +106,6 @@ const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
     "view_team_collab",
     "upload_attachments",
     "add_comments",
-    "view_contracts",
   ],
   project_manager: [
     "view_dashboard",
@@ -130,8 +123,6 @@ const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
     "upload_attachments",
     "add_comments",
     "assign_roles",
-    "view_contracts",
-    "manage_contracts",
   ],
   site_supervisor: [
     "view_dashboard",
@@ -143,6 +134,7 @@ const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
   ],
   accountant: [
     "view_dashboard",
+    "view_projects",
     "view_invoices",
     "manage_invoices",
     "view_vendor_bills",
@@ -152,7 +144,6 @@ const PERMISSIONS: Record<EmployeeRole, PermissionAction[]> = {
     "view_vendors",
     "view_analytics",
     "add_comments",
-    "view_contracts",
   ],
 };
 
@@ -179,7 +170,6 @@ const SIDEBAR_PERMISSION_MAP: SidebarPermission[] = [
   { href: "/dashboard/website-setup",          requiredPermission: "manage_website"    },
   { href: "/dashboard/pricing",                requiredPermission: "manage_pricing"    },
   { href: "/dashboard/settings",               requiredPermission: "manage_settings"   },
-  { href: "/dashboard/contracts",              requiredPermission: "view_contracts"    },
 ];
 
 // Check if a user with given roles can perform an action

@@ -2,245 +2,190 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-
 import { HeroSlide } from "@/types/website";
-import Image from "next/image";
 
 interface HeroSliderProps {
     slides: HeroSlide[];
-    primaryColor: string;
-    tenantId: string;
+    primaryColor?: string;
+    tenantId?: string;
 }
 
-export default function HeroSlider({ slides, primaryColor, tenantId }: HeroSliderProps) {
-    const [currentSlide, setCurrentSlide] = useState(0);
+export default function HeroSlider(_props: HeroSliderProps) {
+    const [ready, setReady] = useState(false);
 
-    // Helper to resolve links within the tenant storefront
-    const resolveLink = (link: string) => {
-        if (!link || link === "#") return "#";
-
-        // If it's an external link, return as is
-        if (link.startsWith('http') || link.startsWith('mailto:') || link.startsWith('tel:')) {
-            return link;
-        }
-
-        // Special handling for the known pages to ensure they match header/footer
-        const lowerLink = link.toLowerCase();
-        if (lowerLink.includes('estimate')) return `/${tenantId}/estimate`;
-        if (lowerLink.includes('consultation')) return `/${tenantId}/book-consultation`;
-        if (lowerLink.includes('contact')) return `/${tenantId}/contact`;
-        if (lowerLink.includes('portfolio')) return `/${tenantId}/portfolio`;
-
-        // Cleaning the link for general resolution
-        let cleanPath = link;
-        if (cleanPath.startsWith('/')) cleanPath = cleanPath.substring(1);
-
-        // If the path already starts with the tenantId (case-insensitive check)
-        if (cleanPath.toLowerCase().startsWith(tenantId.toLowerCase())) {
-            // It might be "tenantId/path" - ensure it has exactly one leading slash
-            const pathAfterTenant = cleanPath.substring(tenantId.length);
-            const separator = pathAfterTenant.startsWith('/') ? '' : '/';
-            return `/${tenantId}${separator}${pathAfterTenant.startsWith('/') ? pathAfterTenant.substring(1) : pathAfterTenant}`;
-        }
-
-        // Prepend tenantId for any other internal path
-        return `/${tenantId}/${cleanPath}`;
-    };
-
-    // Auto-advance slides every 5 seconds
     useEffect(() => {
-        if (slides.length <= 1) return;
-
-        const interval = setInterval(() => {
-            setCurrentSlide((prev: number) => (prev + 1) % slides.length);
-        }, 5000);
-
-        return () => clearInterval(interval);
-    }, [slides.length]);
-
-    const goToSlide = (index: number) => {
-        setCurrentSlide(index);
-    };
-
-    const nextSlide = () => {
-        setCurrentSlide((prev: number) => (prev + 1) % slides.length);
-    };
-
-    const prevSlide = () => {
-        setCurrentSlide((prev: number) => (prev - 1 + slides.length) % slides.length);
-    };
-
-    if (slides.length === 0) {
-        return (
-            <section className="relative flex min-h-[calc(100vh-80px)] items-center justify-center overflow-hidden px-4 text-center text-white bg-gray-900">
-                <div className="relative z-10 max-w-4xl space-y-6">
-                    <h1 className="font-serif text-4xl font-bold leading-tight tracking-tight sm:text-6xl">
-                        Welcome to Our Interior Design Studio
-                    </h1>
-                    <p className="mx-auto max-w-2xl text-lg text-gray-200 sm:text-xl">
-                        Transform your space into something extraordinary
-                    </p>
-                    <div className="flex flex-col items-center justify-center gap-4 sm:flex-row">
-                        <Link href={`/${tenantId}/estimate`}>
-                            <button
-                                className="h-14 rounded-full px-10 text-lg font-semibold shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105 active:scale-95 flex items-center gap-2"
-                                style={{ backgroundColor: primaryColor, color: '#fff' }}
-                            >
-                                Get Estimate
-                            </button>
-                        </Link>
-                        <Link href={`/${tenantId}/book-consultation`}>
-                            <button
-                                className="h-14 rounded-full px-10 text-lg font-semibold bg-white/10 backdrop-blur-md border border-white/30 text-white shadow-lg hover:bg-white/20 transition-all duration-300 hover:scale-105 active:scale-95"
-                            >
-                                Book Consultation
-                            </button>
-                        </Link>
-                    </div>
-                </div>
-            </section>
-        );
-    }
+        const t = setTimeout(() => setReady(true), 80);
+        return () => clearTimeout(t);
+    }, []);
 
     return (
-        <section className="relative flex min-h-[calc(100vh-80px)] items-center justify-center overflow-hidden bg-black">
-            {/* Slides */}
-            {slides.map((slide, index) => (
-                <div
-                    key={slide.id}
-                    className={`absolute inset-0 transition-opacity duration-1000 ${index === currentSlide ? "opacity-100 z-10" : "opacity-0 z-0"
-                        }`}
-                >
-                    {/* Background Image */}
-                    <div className="absolute inset-0">
-                        <Image
-                            src={slide.imageUrl}
-                            alt={slide.heading}
-                            fill
-                            priority={index === 0}
-                            className="object-cover"
-                            sizes="100vw"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/40 to-black/70" />
-                    </div>
+        <>
+            <style>{`
+                @keyframes imgZoom {
+                    from { transform: scale(1.06); }
+                    to   { transform: scale(1.01); }
+                }
+                @keyframes fadeUp {
+                    from { opacity: 0; transform: translateY(28px); }
+                    to   { opacity: 1; transform: translateY(0); }
+                }
+                @keyframes fadeIn {
+                    from { opacity: 0; }
+                    to   { opacity: 1; }
+                }
 
-                    {/* Content */}
-                    <div className="relative z-10 flex h-full items-center justify-center px-4 text-center text-white">
-                        <div className="max-w-4xl space-y-8">
-                            <span className="inline-block rounded-full bg-white/10 px-6 py-2 text-sm font-medium uppercase tracking-wider backdrop-blur-md border border-white/20 animate-fade-in">
-                                Premium Interior Services
+                .hero-h1  { opacity:0; animation: fadeUp 1s cubic-bezier(0.16,1,0.3,1) forwards; animation-delay:.25s; }
+                .hero-sub { opacity:0; animation: fadeUp .9s cubic-bezier(0.16,1,0.3,1) forwards; animation-delay:.5s; }
+                .hero-cta { opacity:0; animation: fadeIn .8s ease forwards; animation-delay:.75s; }
+                .hero-img-anim { animation: imgZoom 14s ease-out forwards; width:100%; height:100%; object-fit:cover; object-position:center center; display:block; }
+
+                .btn-primary {
+                    background:#1A1A1A; color:#F5F1EB; border:none;
+                    padding:14px 28px; font-family:'Inter',sans-serif;
+                    font-size:.72rem; font-weight:600; letter-spacing:.18em;
+                    text-transform:uppercase; cursor:pointer; white-space:nowrap;
+                    transition:background .3s ease,transform .3s ease; display:inline-block;
+                }
+                .btn-primary:hover { background:#C6A87D; transform:translateY(-2px); }
+
+                .btn-outline {
+                    background:transparent; border:1px solid #1A1A1A; color:#1A1A1A;
+                    padding:13px 28px; font-family:'Inter',sans-serif;
+                    font-size:.72rem; font-weight:500; letter-spacing:.18em;
+                    text-transform:uppercase; cursor:pointer; white-space:nowrap;
+                    transition:all .3s ease; display:inline-block;
+                }
+                .btn-outline:hover { border-color:#C6A87D; color:#C6A87D; transform:translateY(-2px); }
+
+                /* ── DESKTOP: split layout ── */
+                .hero-section {
+                    display:flex; width:100%; min-height:100vh;
+                    background:#F5F1EB; position:relative; overflow:hidden;
+                }
+                .hero-left {
+                    flex:0 0 48%;
+                    display:flex; flex-direction:column; justify-content:center;
+                    padding: clamp(90px,12vh,130px) clamp(40px,5vw,88px) 80px clamp(40px,6vw,100px);
+                    position:relative; z-index:2;
+                }
+                .hero-right {
+                    flex:0 0 52%; position:relative; overflow:hidden;
+                }
+                /* mobile bg layers — hidden on desktop */
+                .hero-mob-bg, .hero-mob-overlay { display:none; }
+
+                /* ── MOBILE ── */
+                @media (max-width:768px) {
+                    .hero-section {
+                        flex-direction:column; min-height:unset;
+                        background:#111 !important;
+                        align-items:stretch;
+                    }
+                    .hero-left {
+                        flex:none; width:100%;
+                        padding:80px 24px 44px !important;
+                        justify-content:center !important;
+                        align-items:center !important;
+                        text-align:center !important;
+                        min-height:580px;
+                        height:78svh;
+                        max-height:700px;
+                        z-index:3;
+                    }
+                    .hero-right { display:none !important; }
+
+                    /* real DOM elements for bg image + overlay */
+                    .hero-mob-bg {
+                        display:block !important;
+                        position:absolute; inset:0; z-index:0;
+                        background:url('/hero-main.jpg') center 45% / cover no-repeat;
+                        animation:imgZoom 14s ease-out forwards;
+                    }
+                    .hero-mob-overlay {
+                        display:block !important;
+                        position:absolute; inset:0; z-index:1;
+                        background:linear-gradient(to top, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.38) 55%, rgba(0,0,0,0.12) 100%);
+                    }
+
+                    /* white text on dark overlay */
+                    .hero-h1  { color:#fff !important; }
+                    .hero-sub { color:rgba(255,255,255,0.78) !important; }
+                    .hero-h1-text em { color:#C6A87D !important; }
+
+                    /* smaller heading on mobile */
+                    .hero-h1-text { font-size:clamp(1.85rem,7vw,2.5rem) !important; line-height:1.12 !important; }
+                    .hero-h1 { max-width:100% !important; text-align:center !important; }
+                    .hero-sub { max-width:100% !important; text-align:center !important; }
+
+                    /* white buttons on mobile — side by side centered */
+                    .btn-primary { background:#fff !important; color:#111 !important; padding:12px 22px !important; font-size:.64rem !important; border-radius:4px !important; }
+                    .btn-outline { border-color:rgba(255,255,255,0.65) !important; color:#fff !important; padding:11px 22px !important; font-size:.64rem !important; border-radius:4px !important; }
+
+                    .hero-sub-text { font-size:.83rem !important; line-height:1.72 !important; }
+                    .hero-cta { flex-direction:row !important; gap:.75rem !important; justify-content:center !important; }
+                }
+            `}</style>
+
+            <section className="hero-section">
+
+                {/* ─── Mobile bg image + overlay (real DOM elements, reliable) ─── */}
+                <div className="hero-mob-bg" />
+                <div className="hero-mob-overlay" />
+
+                {/* ─── LEFT: Text ─── */}
+                <div className="hero-left">
+                    {ready && (
+                        <h1 className="hero-h1" style={{
+                            fontFamily: "'Playfair Display', Georgia, serif",
+                            fontSize: "clamp(3rem, 4.5vw, 5rem)",
+                            fontWeight: 700, lineHeight: 1.06,
+                            letterSpacing: "-0.02em", color: "#1A1A1A",
+                            marginBottom: "1.4rem", maxWidth: 520,
+                        }}>
+                            <span className="hero-h1-text">
+                                Designing Spaces<br />
+                                That Define<br />
+                                <em style={{ fontStyle: "italic", color: "#C6A87D" }}>Modern Luxury</em>
                             </span>
-                            <h1 className="font-serif text-5xl font-bold leading-tight tracking-tight sm:text-7xl animate-slide-up drop-shadow-lg">
-                                {slide.heading}
-                            </h1>
-                            <p className="mx-auto max-w-2xl text-lg text-gray-200 sm:text-xl animate-slide-up animation-delay-200 font-light leading-relaxed">
-                                {slide.subheading}
-                            </p>
-                            <div className="flex flex-col items-center justify-center gap-4 sm:flex-row animate-slide-up animation-delay-400">
-                                {slide.primaryButtonText && (
-                                    <Link href={resolveLink(slide.primaryButtonLink)}>
-                                        <button
-                                            className="h-14 rounded-full px-10 text-lg font-semibold shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105 active:scale-95 flex items-center gap-2"
-                                            style={{ backgroundColor: primaryColor, color: '#fff' }}
-                                        >
-                                            {slide.primaryButtonText}
-                                        </button>
-                                    </Link>
-                                )}
-                                {slide.secondaryButtonText && (
-                                    <Link href={resolveLink(slide.secondaryButtonLink)}>
-                                        <button
-                                            className="h-14 rounded-full px-10 text-lg font-semibold bg-white/10 backdrop-blur-md border border-white/30 text-white shadow-lg hover:bg-white/20 transition-all duration-300 hover:scale-105 active:scale-95"
-                                        >
-                                            {slide.secondaryButtonText}
-                                        </button>
-                                    </Link>
-                                )}
-                            </div>
+                        </h1>
+                    )}
+
+                    {ready && (
+                        <p className="hero-sub hero-sub-text" style={{
+                            fontFamily: "'Inter', sans-serif",
+                            fontSize: "clamp(0.88rem, 1.1vw, 0.98rem)",
+                            color: "#6B6B6B", lineHeight: 1.8,
+                            maxWidth: 380, marginBottom: "2rem", fontWeight: 400,
+                        }}>
+                            End-to-end interior solutions crafted with precision,
+                            transparency, and timeless aesthetics — for homes and
+                            workspaces that inspire.
+                        </p>
+                    )}
+
+                    {ready && (
+                        <div className="hero-cta" style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }}>
+                            <Link href="/estimate">
+                                <button className="btn-primary">Get Estimate</button>
+                            </Link>
+                            <Link href="/contact">
+                                <button className="btn-outline">Book Consultation</button>
+                            </Link>
                         </div>
-                    </div>
+                    )}
                 </div>
-            ))}
 
-            {/* Navigation Arrows */}
-            {slides.length > 1 && (
-                <>
-                    <button
-                        onClick={prevSlide}
-                        className="absolute left-4 top-1/2 z-20 -translate-y-1/2 rounded-full bg-white/20 p-3 backdrop-blur-md transition-all hover:bg-white/30"
-                        aria-label="Previous slide"
-                    >
-                        <ChevronLeft className="h-6 w-6 text-white" />
-                    </button>
-                    <button
-                        onClick={nextSlide}
-                        className="absolute right-4 top-1/2 z-20 -translate-y-1/2 rounded-full bg-white/20 p-3 backdrop-blur-md transition-all hover:bg-white/30"
-                        aria-label="Next slide"
-                    >
-                        <ChevronRight className="h-6 w-6 text-white" />
-                    </button>
-                </>
-            )}
-
-            {/* Dot Navigation */}
-            {slides.length > 1 && (
-                <div className="absolute bottom-8 left-1/2 z-20 flex -translate-x-1/2 gap-2">
-                    {slides.map((_, index) => (
-                        <button
-                            key={index}
-                            onClick={() => goToSlide(index)}
-                            className={`h-2 rounded-full transition-all duration-300 ${index === currentSlide
-                                ? "w-8 bg-white"
-                                : "w-2 bg-white/50 hover:bg-white/75"
-                                }`}
-                            aria-label={`Go to slide ${index + 1}`}
-                        />
-                    ))}
+                {/* ─── RIGHT: Image (desktop only) ─── */}
+                <div className="hero-right">
+                    <div style={{ position: "absolute", inset: 0, background: "linear-gradient(to right, #F5F1EB 0%, rgba(245,241,235,0.35) 22%, transparent 50%)", zIndex: 1, pointerEvents: "none" }} />
+                    <div style={{ position: "absolute", inset: 0, background: "linear-gradient(to top, rgba(245,241,235,0.6) 0%, transparent 30%)", zIndex: 1, pointerEvents: "none" }} />
+                    <img
+                        className="hero-img-anim"
+                        src="/hero-main.jpg"
+                        alt="Luxury interior design by UHD"
+                    />
                 </div>
-            )}
-
-            <style jsx>{`
-        @keyframes fade-in {
-          from {
-            opacity: 0;
-          }
-          to {
-            opacity: 1;
-          }
-        }
-
-        @keyframes slide-up {
-          from {
-            opacity: 0;
-            transform: translateY(20px);
-          }
-          to {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-
-        .animate-fade-in {
-          animation: fade-in 0.6s ease-out;
-        }
-
-        .animate-slide-up {
-          animation: slide-up 0.8s ease-out;
-        }
-
-        .animation-delay-200 {
-          animation-delay: 0.2s;
-          opacity: 0;
-          animation-fill-mode: forwards;
-        }
-
-        .animation-delay-400 {
-          animation-delay: 0.4s;
-          opacity: 0;
-          animation-fill-mode: forwards;
-        }
-      `}</style>
-        </section>
+            </section>
+        </>
     );
 }

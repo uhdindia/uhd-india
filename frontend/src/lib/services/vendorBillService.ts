@@ -1,58 +1,13 @@
-import { getSupabaseAdmin } from "@/lib/supabase";
-import type { AgingBucketLabel } from "./invoiceService";
-export { computeAgingBucket } from "./invoiceService";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
+import type { VendorPayment } from "@/lib/types/finance";
 
-// ── Interfaces ────────────────────────────────────────────────────────────────
-
-export interface VendorBill {
-  id: string;
-  tenantId: string;
-  projectId: string;
-  vendorName: string;
-  amount: number;
-  paidAmount: number;
-  dueDate: any;
-  status: "draft" | "sent" | "partial" | "paid" | "overdue";
-  agingBucket?: AgingBucketLabel;
-  description?: string;
-  category?: string;
-  projectPhaseId?: string;
-  createdAt: any;
-  updatedAt?: any;
-  paidAt?: any;
-}
-
-export interface VendorPayment {
-  id: string;
-  amount: number;
-  paidOn: any;
-  method: "cash" | "bank_transfer" | "upi" | "cheque" | "card" | "other";
-  reference?: string;
-  createdBy?: string;
-  createdAt: any;
-}
-
-// ── Mapper ────────────────────────────────────────────────────────────────────
-
-export function mapRowToVendorBill(id: string, data: any): VendorBill {
-  return {
-    id,
-    tenantId: "",
-    projectId: data.project_id || data.projectId || "",
-    vendorName: data.vendor_name || data.vendorName || "",
-    amount: Number(data.amount) || 0,
-    paidAmount: Number(data.paid_amount || data.paidAmount) || 0,
-    dueDate: data.due_date || data.dueDate,
-    status: data.status || "draft",
-    agingBucket: "current" as AgingBucketLabel,
-    description: data.description,
-    category: data.category,
-    projectPhaseId: data.project_phase_id || data.projectPhaseId,
-    createdAt: data.created_at || data.createdAt,
-    updatedAt: data.updated_at || data.updatedAt,
-    paidAt: data.paid_at || data.paidAt,
-  };
-}
+// Re-export all types and pure functions from shared types (no server-only dependency)
+export type {
+  AgingBucketLabel,
+  VendorBill,
+  VendorPayment,
+} from "@/lib/types/finance";
+export { computeAgingBucket, mapRowToVendorBill } from "@/lib/types/finance";
 
 // ── CRUD ──────────────────────────────────────────────────────────────────────
 
@@ -94,9 +49,7 @@ export async function createVendorBill(
 export async function updateVendorBill(
   tenantId: string,
   billId: string,
-  updates: Partial<
-    Pick<VendorBill, "status" | "amount" | "dueDate" | "description" | "vendorName">
-  >
+  updates: { status?: string; amount?: number; dueDate?: any; description?: string; vendorName?: string }
 ): Promise<void> {
   const supabase = getSupabaseAdmin();
   const dbUpdates: Record<string, any> = {
@@ -137,7 +90,7 @@ export async function addPaymentToVendorBill(
 
   const { data: bill, error } = await supabase
     .from("vendor_bills")
-    .select("amount, paid_amount")
+    .select("amount,paid_amount")
     .eq("id", billId)
     .single();
 
@@ -164,6 +117,5 @@ export async function getVendorBillPayments(
   tenantId: string,
   billId: string
 ): Promise<VendorPayment[]> {
-  // No payments subcollection in Supabase schema — payments tracked via paid_amount on bill
   return [];
 }

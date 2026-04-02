@@ -20,14 +20,13 @@ interface StorefrontAuthDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     defaultTab?: "login" | "signup";
-    tenantId: string;
+    tenantId?: string;
 }
 
 export function StorefrontAuthDialog({
     open,
     onOpenChange,
     defaultTab = "login",
-    tenantId
 }: StorefrontAuthDialogProps) {
     const router = useRouter();
     const [isLoading, setIsLoading] = useState(false);
@@ -63,7 +62,7 @@ export function StorefrontAuthDialog({
                     isLoggedIn: true,
                     loginTime: new Date().toISOString()
                 };
-                localStorage.setItem(`storefront_user_${tenantId}`, JSON.stringify(userSession));
+                localStorage.setItem("storefront_user", JSON.stringify(userSession));
 
                 // Trigger an event so hooks can update immediately (optional but good practice)
                 window.dispatchEvent(new Event("storage"));
@@ -71,7 +70,7 @@ export function StorefrontAuthDialog({
 
             setIsLoading(false);
             onOpenChange(false);
-            router.push(`/${tenantId}/dashboard`);
+            router.push("/my-dashboard");
         }, 1500);
     }
 

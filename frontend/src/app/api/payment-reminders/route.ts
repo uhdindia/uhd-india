@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { verifyAuth, verifyCronSecret, verifyTenantAccess } from "@/lib/supabaseServer";
-import { getSupabaseAdmin } from "@/lib/supabase";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rateLimit";
 
 interface InvoiceRow {

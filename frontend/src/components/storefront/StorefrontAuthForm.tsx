@@ -47,7 +47,7 @@ export function StorefrontAuthForm({ tenantSlug, intent, websiteConfig, redirect
     const [error, setError] = useState("");
 
     const finalRedirectUrl = redirectUrl
-        ?? (intent === "estimate" ? `/${tenantSlug}/estimate/review` : `/${tenantSlug}/dashboard`);
+        ?? (intent === "estimate" ? `/estimate/review` : `/my-dashboard`);
 
     // Countdown timer for OTP resend
     useEffect(() => {

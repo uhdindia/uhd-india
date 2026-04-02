@@ -20,8 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Lead } from "@/hooks/useLeads";
-import { createProjectFromLead } from "@/lib/services/projectService";
-import { getSupabase } from "@/lib/supabase";
+import { getAuthHeaders } from "@/lib/api/_auth";
 
 interface Employee {
   id: string;
@@ -57,40 +56,61 @@ export function ConvertToProjectModal({
   const [designerId, setDesignerId] = useState("none");
   const [supervisorId, setSupervisorId] = useState("none");
   const [managerId, setManagerId] = useState("none");
+  const [accountantId, setAccountantId] = useState("none");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const designers   = employees.filter(e => e.isActive && (e.roles.includes("designer")          || e.role === "designer"));
   const supervisors = employees.filter(e => e.isActive && (e.roles.includes("site_supervisor")    || e.role === "site_supervisor"));
   const managers    = employees.filter(e => e.isActive && (e.roles.includes("project_manager")    || e.role === "project_manager"));
+  const accountants = employees.filter(e => e.isActive && (e.roles.includes("accountant")         || e.role === "accountant"));
 
   async function handleSubmit() {
     if (!projectName.trim()) return;
     setSaving(true);
+    setSaveError("");
     try {
-      const supabase = getSupabase();
+      const headers = await getAuthHeaders();
 
       // 1. Create project (with default phases/tasks)
-      const projectId = await createProjectFromLead(lead, tenantId);
+      const fromLeadRes = await fetch("/api/projects/from-lead", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ lead, tenantId }),
+      });
+      if (!fromLeadRes.ok) {
+        const err = await fromLeadRes.json().catch(() => ({}));
+        throw new Error(err.error || "Failed to create project from lead");
+      }
+      const { projectId } = await fromLeadRes.json();
 
       // 2. Patch with additional fields from modal
-      const updates: Record<string, any> = { project_name: projectName.trim() };
-      if (description)             updates.description      = description;
-      if (startDate)               updates.start_date       = startDate;
-      if (endDate)                 updates.expected_end_date = endDate;
-      if (designerId !== "none")   updates.assigned_designer = designerId;
-      if (supervisorId !== "none") updates.assigned_supervisor = supervisorId;
-      if (managerId !== "none")    updates.assigned_to      = managerId;
+      const updates: Record<string, any> = { projectName: projectName.trim() };
+      if (description)               updates.description       = description;
+      if (startDate)                 updates.startDate         = startDate;
+      if (endDate)                   updates.expectedEndDate   = endDate;
+      if (designerId !== "none")     updates.assigned_designer = designerId;
+      if (managerId !== "none")      updates.assignedTo        = managerId;
 
-      await supabase.from("projects").update(updates).eq("id", projectId).eq("tenant_id", tenantId);
+      await fetch(`/api/projects/${projectId}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify(updates),
+      });
 
-      // 3. Link lead → project
-      await supabase.from("leads").update({ project_id: projectId }).eq("id", lead.id).eq("tenant_id", tenantId);
+      // 3. Link lead → project via leads API
+      await fetch(`/api/leads/${lead.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ project_id: projectId }),
+      });
 
       onConverted(projectId);
       onClose();
       router.push("/dashboard/projects");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error converting lead to project:", err);
+      setSaveError(err?.message || "Failed to create project. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -196,9 +216,28 @@ export function ConvertToProjectModal({
                   </SelectContent>
                 </Select>
               </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-gray-500 w-28 shrink-0">Accountant</span>
+                <Select value={accountantId} onValueChange={setAccountantId}>
+                  <SelectTrigger className="h-8 text-xs flex-1"><SelectValue placeholder="Unassigned" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Unassigned</SelectItem>
+                    {accountants.map(e => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                    {accountants.length === 0 && employees.filter(e => e.isActive).map(e => (
+                      <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           </div>
         </div>
+
+        {saveError && (
+          <div className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
+            {saveError}
+          </div>
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>

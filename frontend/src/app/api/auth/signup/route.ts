@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabase, getSupabaseAdmin } from "@/lib/supabase";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { rateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
     // Sign in to get access_token
     let access_token: string | null = null;
     try {
-      const { data: signInData } = await getSupabase().auth.signInWithPassword({ email: cleanEmail, password });
+      const { data: signInData } = await getSupabaseAdmin().auth.signInWithPassword({ email: cleanEmail, password });
       access_token = signInData.session?.access_token ?? null;
     } catch { /* non-fatal */ }
 

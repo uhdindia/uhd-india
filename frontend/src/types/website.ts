@@ -102,7 +102,7 @@ export interface HomePageContent {
 export interface PortfolioProject {
     id: string;
     title: string;
-    category: "residential" | "commercial";
+    category: "residential" | "commercial" | string;
     description: string;
     beforeImageUrl: string;
     afterImageUrl: string;
@@ -110,6 +110,8 @@ export interface PortfolioProject {
     location: string;
     showOnHomepage?: boolean;
     order: number;
+    youtubeUrl?: string;  // YouTube embed URL
+    modelUrl?: string;    // Cloudinary URL for .glb/.gltf 3D model
     createdAt?: any;
 }
 

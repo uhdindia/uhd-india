@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase";
-import { verifyAuth, verifyTenantAccess } from "@/lib/supabaseServer";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
+import { verifyAuth } from "@/lib/supabaseServer";
 import { rateLimit } from "@/lib/rateLimit";
+
+const COMPANY_ID = process.env.NEXT_PUBLIC_COMPANY_ID || "00000000-0000-0000-0000-000000000001";
 
 /**
  * POST /api/auth/set-employee-password
@@ -12,7 +14,7 @@ export async function POST(req: NextRequest) {
     const rateLimited = rateLimit(req, { max: 5, windowMs: 60_000, keyPrefix: "set-emp-pwd" });
     if (rateLimited) return rateLimited;
 
-    const { user, response: authError } = await verifyAuth(req);
+    const { response: authError } = await verifyAuth(req);
     if (authError) return authError;
 
     const { tenantId, email, password } = await req.json();
@@ -23,9 +25,7 @@ export async function POST(req: NextRequest) {
     if (password.length < 6) {
       return NextResponse.json({ error: "Password must be at least 6 characters" }, { status: 400 });
     }
-
-    const hasAccess = await verifyTenantAccess(user!.id, tenantId, user!.email);
-    if (!hasAccess) {
+    if (tenantId !== COMPANY_ID) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

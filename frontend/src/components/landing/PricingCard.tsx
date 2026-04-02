@@ -6,7 +6,7 @@ import { MagneticButton } from "@/components/ui/magnetic-button";
 import { Button } from "@/components/ui/button";
 import { TiltCard } from "@/components/ui/tilt-card";
 import { cn } from "@/lib/utils";
-import { staggerItem } from "@/lib/animations";
+import { staggerItem } from "@/lib/utils/animations";
 
 interface PricingCardProps {
     name: string;

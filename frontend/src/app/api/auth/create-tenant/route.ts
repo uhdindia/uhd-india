@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { verifyAuth } from "@/lib/supabaseServer";
 import { rateLimit } from "@/lib/rateLimit";
 

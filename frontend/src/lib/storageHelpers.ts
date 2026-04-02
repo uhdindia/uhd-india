@@ -1,4 +1,4 @@
-import { getSupabase } from "./supabase";
+import { getSupabase } from "./supabase/client";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 

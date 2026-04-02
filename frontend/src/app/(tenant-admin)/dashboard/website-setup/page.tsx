@@ -7,14 +7,12 @@ import { Loader2, ExternalLink, Copy, Check, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
-import { getTenantUrl } from "@/lib/tenantUrl";
 
-// Import tab components
-import BrandTab from "@/components/dashboard/website-builder/BrandTab";
-import ThemeTab from "@/components/dashboard/website-builder/ThemeTab";
-import PagesTab from "@/components/dashboard/website-builder/PagesTab";
-import MediaTab from "@/components/dashboard/website-builder/MediaTab";
-import PricingTab from "@/components/dashboard/website-builder/PricingTab";
+// Import page editors
+import PortfolioPageEditor from "@/components/dashboard/website-builder/pages/PortfolioPageEditor";
+import TestimonialsPageEditor from "@/components/dashboard/website-builder/pages/TestimonialsPageEditor";
+import AboutPageEditor from "@/components/dashboard/website-builder/pages/AboutPageEditor";
+import ContactPageEditor from "@/components/dashboard/website-builder/pages/ContactPageEditor";
 import PreviewPanel from "@/components/dashboard/website-builder/PreviewPanel";
 
 export default function WebsiteSetupPage() {
@@ -23,9 +21,12 @@ export default function WebsiteSetupPage() {
     const [copied, setCopied] = useState(false);
     const [previewOpen, setPreviewOpen] = useState(false);
 
-    // Always use tenant ID as the URL identifier (no slug)
     const urlIdentifier = tenant?.id || "";
-    const publicUrl = urlIdentifier ? getTenantUrl(urlIdentifier) : "";
+    const publicUrl = typeof window !== "undefined"
+        ? window.location.origin + "/"
+        : process.env.NEXT_PUBLIC_APP_URL
+            ? process.env.NEXT_PUBLIC_APP_URL + "/"
+            : "http://localhost:3000/";
 
     const copyToClipboard = () => {
         navigator.clipboard.writeText(publicUrl);
@@ -48,7 +49,7 @@ export default function WebsiteSetupPage() {
             <div>
                 <h2 className="text-3xl font-bold tracking-tight">Website Builder</h2>
                 <p className="text-muted-foreground">
-                    Build and customize your interior designer website
+                    Manage your portfolio, testimonials, and company pages
                 </p>
             </div>
 
@@ -105,21 +106,27 @@ export default function WebsiteSetupPage() {
                 </CardContent>
             </Card>
 
-            {/* Main Tabs */}
-            <Tabs defaultValue="brand" className="space-y-6">
-                <TabsList className="grid w-full grid-cols-5 h-12 bg-gray-100 rounded-xl p-1">
-                    <TabsTrigger value="brand" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Brand</TabsTrigger>
-                    <TabsTrigger value="pages" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Pages</TabsTrigger>
-                    <TabsTrigger value="theme" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Theme</TabsTrigger>
-                    <TabsTrigger value="media" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Media</TabsTrigger>
-                    <TabsTrigger value="pricing" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Pricing</TabsTrigger>
+            {/* Main Tabs — Portfolio, Testimonials, About Us, Contact */}
+            <Tabs defaultValue="portfolio" className="space-y-6">
+                <TabsList className="grid w-full grid-cols-4 h-12 bg-gray-100 rounded-xl p-1">
+                    <TabsTrigger value="portfolio" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Portfolio</TabsTrigger>
+                    <TabsTrigger value="testimonials" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Testimonials</TabsTrigger>
+                    <TabsTrigger value="about" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">About Us</TabsTrigger>
+                    <TabsTrigger value="contact" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm">Contact</TabsTrigger>
                 </TabsList>
 
-                <TabsContent value="brand" className="space-y-6"><BrandTab tenantId={tenant.id} /></TabsContent>
-                <TabsContent value="pages" className="space-y-6"><PagesTab tenantId={tenant.id} /></TabsContent>
-                <TabsContent value="theme" className="space-y-6"><ThemeTab tenantId={tenant.id} /></TabsContent>
-                <TabsContent value="media" className="space-y-6"><MediaTab tenantId={tenant.id} /></TabsContent>
-                <TabsContent value="pricing" className="space-y-6"><PricingTab tenantId={tenant.id} /></TabsContent>
+                <TabsContent value="portfolio" className="space-y-6">
+                    <PortfolioPageEditor tenantId={tenant.id} />
+                </TabsContent>
+                <TabsContent value="testimonials" className="space-y-6">
+                    <TestimonialsPageEditor tenantId={tenant.id} />
+                </TabsContent>
+                <TabsContent value="about" className="space-y-6">
+                    <AboutPageEditor tenantId={tenant.id} />
+                </TabsContent>
+                <TabsContent value="contact" className="space-y-6">
+                    <ContactPageEditor tenantId={tenant.id} />
+                </TabsContent>
             </Tabs>
 
             {/* Preview Panel */}

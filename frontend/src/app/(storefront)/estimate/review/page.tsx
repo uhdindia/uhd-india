@@ -11,8 +11,7 @@ import { usePublicWebsiteConfig } from "@/hooks/useWebsiteConfig";
 import { usePricingConfig } from "@/hooks/usePricingConfig";
 import { getEstimateDraft, clearEstimateDraft, EstimateDraft } from "@/lib/estimateTypes";
 import { calculateEstimate, BreakdownItem, CostSummary } from "@/lib/calculateEstimate";
-import { getSupabase } from "@/lib/supabase";
-import { COMPANY_ID } from "@/lib/constants";
+import { COMPANY_ID, COMPANY_SLUG } from "@/lib/constants";
 
 interface StorefrontUser { phone: string; name: string; email: string; isLoggedIn: boolean; loginTime: number; }
 
@@ -34,13 +33,13 @@ export default function EstimateReviewPage() {
         const storedDraft = getEstimateDraft();
         if (!storedDraft) { router.replace("/estimate"); return; }
         setDraft(storedDraft);
-        const storedUser = localStorage.getItem("storefront_user");
-        if (!storedUser) { router.replace("/login?next=/estimate/review"); return; }
+        const storedUser = localStorage.getItem(`storefront_user_${COMPANY_SLUG}`);
+        if (!storedUser) { router.replace("/customer-login?next=/estimate/review"); return; }
         try {
             const parsed = JSON.parse(storedUser) as StorefrontUser;
-            if (!parsed.isLoggedIn) { router.replace("/login?next=/estimate/review"); return; }
+            if (!parsed.isLoggedIn) { router.replace("/customer-login?next=/estimate/review"); return; }
             setUser(parsed);
-        } catch { router.replace("/login?next=/estimate/review"); }
+        } catch { router.replace("/customer-login?next=/estimate/review"); }
     }, [router]);
     const loading = websiteLoading || pricingLoading;
     // Calculate estimate
@@ -59,58 +58,49 @@ export default function EstimateReviewPage() {
             try {
                 const finalName = user.name || "";
                 const finalEmail = user.email || "";
-                const { data: inserted, error: insertError } = await getSupabase()
-                    .from("estimates")
-                    .insert({
-                        tenant_id: COMPANY_ID,
-                        customer_info: { name: finalName, phone: user.phone || "", email: finalEmail, city: "" },
-                        project_summary: {
-                            segment: draft.segment, plan: draft.plan, carpetArea: draft.carpetArea,
-                            bedrooms: draft.bedroomCount, bathrooms: draft.bathroomCount,
-                            configuration: {
-                                livingArea: draft.livingAreaItems,
-                                kitchen: { layout: draft.kitchenLayout, material: draft.kitchenMaterial, items: draft.kitchenItems },
-                                bedrooms: draft.bedrooms, bathrooms: draft.bathrooms, cabins: draft.cabins
-                            },
-                            costSummary: estimateResult.costSummary,
-                        },
-                        total_amount: estimateResult.total,
-                        status: "pending",
-                    })
-                    .select("id")
-                    .single();
-                if (insertError) throw insertError;
-                const newEstimateId = inserted.id;
-                setEstimateId(newEstimateId);
-                // Create lead (fire-and-forget)
-                fetch("/api/submit-estimate", {
+                // Create estimate + lead via API (uses admin key, bypasses RLS)
+                const res = await fetch("/api/submit-estimate", {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        estimateId: newEstimateId,
+                        estimateData: {
+                            customer_info: { name: finalName, phone: user.phone || "", email: finalEmail, city: "" },
+                            project_summary: {
+                                segment: draft.segment, plan: draft.plan, carpetArea: draft.carpetArea,
+                                bedrooms: draft.bedroomCount, bathrooms: draft.bathroomCount,
+                                configuration: {
+                                    livingArea: draft.livingAreaItems,
+                                    kitchen: { layout: draft.kitchenLayout, material: draft.kitchenMaterial, items: draft.kitchenItems },
+                                    bedrooms: draft.bedrooms, bathrooms: draft.bathrooms, cabins: draft.cabins
+                                },
+                                costSummary: estimateResult.costSummary,
+                            },
+                            total_amount: estimateResult.total,
+                        },
                         leadData: {
-                            tenant_id: COMPANY_ID, user_id: "", name: finalName,
+                            tenant_id: COMPANY_ID, name: finalName,
                             email: finalEmail, phone: user.phone || "", city: "",
-                            source: "website_estimate", project_type: draft.segment,
-                            basics: { plan: draft.plan, carpetArea: draft.carpetArea, bedrooms: draft.bedroomCount, bathrooms: draft.bathroomCount },
-                            items: estimateResult.breakdown, total_amount: estimateResult.total,
-                            estimate_id: newEstimateId, stage: "new", temperature: "warm",
-                            score: 0, follow_up_count: 0, email_sent: false,
-                            timeline: [{
-                                action: "Lead auto-created from website estimate",
-                                timestamp: new Date().toISOString(),
-                                note: `Estimate ID: ${newEstimateId}`
-                            }],
+                            total_amount: estimateResult.total,
                         },
                     }),
-                }).catch(() => {});
-                // Send email notifications (fire-and-forget)
+                });
+                const result = await res.json();
+                if (!res.ok) throw new Error(result.error || "Submit failed");
+                const newEstimateId = result.estimateId;
+                setEstimateId(newEstimateId);
+                // Send email notifications (fire-and-forget, errors logged)
                 fetch("/api/send-email", {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         name: finalName, email: finalEmail, phone: user.phone || "",
                         projectType: draft.segment, totalAmount: estimateResult.total,
+                        plan: draft.plan, carpetArea: draft.carpetArea,
                     }),
-                }).catch(() => {});
+                }).then(async (r) => {
+                    if (!r.ok) {
+                        const err = await r.json().catch(() => ({}));
+                        console.error("[send-email] failed:", r.status, err);
+                    }
+                }).catch((err) => console.error("[send-email] network error:", err));
                 clearEstimateDraft();
             } catch (err) { console.error("Auto-submit failed:", err); }
         };

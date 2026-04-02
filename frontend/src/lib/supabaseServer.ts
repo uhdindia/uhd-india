@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "./supabase";
+import { getSupabaseAdmin } from "./supabase/server";
 
 export async function verifyAuth(req: NextRequest) {
   const token = req.headers.get("authorization")?.replace("Bearer ", "");
@@ -24,6 +24,14 @@ export async function verifyTenantAccess(userId: string, tenantId: string, email
     .eq("owner_uid", userId)
     .maybeSingle();
   if (tenant) return true;
+
+  // Check if admin/owner role in users table
+  const { data: userRecord } = await supabase
+    .from("users")
+    .select("role")
+    .eq("id", userId)
+    .maybeSingle();
+  if (userRecord && ["admin", "owner"].includes(userRecord.role)) return true;
 
   // Check if active employee by auth_uid
   const { data: emp } = await supabase

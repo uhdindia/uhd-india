@@ -2,11 +2,8 @@
 
 import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+import { getSupabase } from "@/lib/supabase/client";
+import { followUpsApi } from "@/lib/api/followUps";
 
 export interface FollowUp {
   id: string;
@@ -19,10 +16,6 @@ export interface FollowUp {
   outcome?: string;
   createdBy?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Row mapper
-// ---------------------------------------------------------------------------
 
 function mapRow(row: Record<string, any>): FollowUp {
   return {
@@ -38,29 +31,18 @@ function mapRow(row: Record<string, any>): FollowUp {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Hook
-// ---------------------------------------------------------------------------
-
-/**
- * useFollowUps
- * @param tenantId — kept for backward compatibility; ignored in single-company setup.
- */
 export function useFollowUps(tenantId?: string | null) {
   const queryClient = useQueryClient();
-  const supabase = getSupabase();
   const QK = ["follow-ups"] as const;
-
-  // ---- Read ----------------------------------------------------------------
 
   const { data: followUps = [], isLoading: loading } = useQuery<FollowUp[]>({
     queryKey: QK,
     queryFn: async () => {
+      const supabase = getSupabase();
       const { data, error } = await supabase
         .from("follow_ups")
         .select("*")
         .order("scheduled_at", { ascending: true });
-
       if (error) throw new Error(error.message);
       return (data ?? []).map(mapRow);
     },
@@ -71,145 +53,83 @@ export function useFollowUps(tenantId?: string | null) {
     [queryClient]
   );
 
-  // ---- Derived lists -------------------------------------------------------
-
-  const now = useMemo(() => new Date(), []);
-  const todayStart = useMemo(
-    () => new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
-    [now]
-  );
-  const todayEnd = useMemo(() => todayStart + 86_400_000, [todayStart]);
-
   const todayFollowUps = useMemo(
     () =>
       followUps.filter((f) => {
         if (f.status !== "pending") return false;
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
         const t = f.scheduledAt ? new Date(f.scheduledAt).getTime() : 0;
-        return t >= todayStart && t < todayEnd;
+        return t >= todayStart && t < todayStart + 86_400_000;
       }),
-    [followUps, todayStart, todayEnd]
+    [followUps]
   );
 
   const overdueFollowUps = useMemo(
     () =>
       followUps.filter((f) => {
         if (f.status !== "pending") return false;
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
         const t = f.scheduledAt ? new Date(f.scheduledAt).getTime() : 0;
         return t > 0 && t < todayStart;
       }),
-    [followUps, todayStart]
+    [followUps]
   );
-
-  // ---- Write ---------------------------------------------------------------
 
   const addFollowUp = useCallback(
     async (data: Omit<FollowUp, "id">): Promise<string> => {
       try {
-        // 1. Insert the follow-up row
-        const { data: row, error } = await supabase
-          .from("follow_ups")
-          .insert({
-            lead_id: data.leadId,
-            type: data.type,
-            scheduled_at: data.scheduledAt,
-            status: data.status ?? "pending",
-            notes: data.notes ?? null,
-            assigned_to: data.createdBy ?? null,
-          })
-          .select("id")
-          .single();
-
-        if (error) throw new Error(error.message);
-
-        // 2. Increment follow_up_count on the lead
-        const { data: lead } = await supabase
-          .from("leads")
-          .select("follow_up_count")
-          .eq("id", data.leadId)
-          .single();
-
-        await supabase
-          .from("leads")
-          .update({
-            follow_up_count: (lead?.follow_up_count ?? 0) + 1,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", data.leadId);
-
+        const result = await followUpsApi.create(data);
         invalidate();
-        return row?.id ?? "";
+        return result.id ?? "";
       } catch (err) {
-        console.error("[useFollowUps] addFollowUp error:", err);
+        if (process.env.NODE_ENV === "development") console.error("[useFollowUps] addFollowUp error:", err);
         return "";
       }
     },
-    [supabase, invalidate]
+    [invalidate]
   );
 
   const completeFollowUp = useCallback(
     async (followUpId: string, outcome: string): Promise<boolean> => {
       try {
-        const { error } = await supabase
-          .from("follow_ups")
-          .update({
-            status: "completed",
-            completed_at: new Date().toISOString(),
-            // Store outcome in notes field since there is no dedicated outcome column
-            notes: outcome,
-          })
-          .eq("id", followUpId);
-
-        if (error) throw new Error(error.message);
+        await followUpsApi.complete(followUpId, outcome);
         invalidate();
         return true;
       } catch (err) {
-        console.error("[useFollowUps] completeFollowUp error:", err);
+        if (process.env.NODE_ENV === "development") console.error("[useFollowUps] completeFollowUp error:", err);
         return false;
       }
     },
-    [supabase, invalidate]
+    [invalidate]
   );
 
   const rescheduleFollowUp = useCallback(
     async (followUpId: string, newDate: string | Date): Promise<boolean> => {
       try {
-        const scheduledAt =
-          typeof newDate === "string" ? newDate : newDate.toISOString();
-
-        // 1. Mark original as rescheduled
-        const { error: markError } = await supabase
-          .from("follow_ups")
-          .update({ status: "rescheduled" })
-          .eq("id", followUpId);
-
-        if (markError) throw new Error(markError.message);
-
-        // 2. Find the original to carry forward its fields
+        const scheduledAt = typeof newDate === "string" ? newDate : newDate.toISOString();
         const original = followUps.find((f) => f.id === followUpId);
+        if (!original) throw new Error("Follow-up not found. Please refresh and try again.");
 
-        if (original) {
-          const { error: insertError } = await supabase
-            .from("follow_ups")
-            .insert({
-              lead_id: original.leadId,
-              type: original.type,
-              scheduled_at: scheduledAt,
-              status: "pending",
-              notes: original.notes ?? null,
-              assigned_to: original.createdBy ?? null,
-            });
-
-          if (insertError) throw new Error(insertError.message);
-        }
+        await followUpsApi.update(followUpId, { status: "rescheduled" } as any);
+        await followUpsApi.create({
+          leadId: original.leadId,
+          type: original.type,
+          scheduledAt,
+          status: "pending",
+          notes: original.notes,
+          createdBy: original.createdBy,
+        });
 
         invalidate();
         return true;
       } catch (err) {
-        console.error("[useFollowUps] rescheduleFollowUp error:", err);
+        if (process.env.NODE_ENV === "development") console.error("[useFollowUps] rescheduleFollowUp error:", err);
         return false;
       }
     },
-    [supabase, followUps, invalidate]
+    [followUps, invalidate]
   );
 
   return {

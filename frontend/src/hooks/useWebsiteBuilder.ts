@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import type {
     BrandConfig,
     ThemeConfig,
@@ -128,6 +128,9 @@ export function useBrand(_tenantId?: string | null) {
             });
             if (!response.ok) throw new Error("Upload failed");
             const data = await response.json();
+            if (!data.url || typeof data.url !== "string") {
+                throw new Error("Upload API returned no URL");
+            }
             const url = data.url;
             const field = type === "logo" ? "logoUrl" : "faviconUrl";
             await saveBrand({ [field]: url });

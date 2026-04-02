@@ -266,7 +266,7 @@ export default function EstimatorPage() {
             cabins,
             savedAt: Date.now()
         });
-        router.push("/login?next=/estimate/review");
+        router.push("/customer-login?next=/estimate/review");
     };
 
     if (loading) {

@@ -48,7 +48,7 @@ export function useClientInvoices({
                     if (data && !cancelled) setInvoices(data.invoices ?? []);
                 })
                 .catch((err) => {
-                    console.error("useClientInvoices error:", err);
+                    if (process.env.NODE_ENV === "development") console.error("useClientInvoices error:", err);
                     if (!cancelled) setInvoices([]);
                 })
                 .finally(() => { if (!cancelled) setLoading(false); });

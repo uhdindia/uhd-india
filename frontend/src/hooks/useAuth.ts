@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import type { User } from "@supabase/supabase-js";
 
 // ---------- Types ----------
 
-export type AuthRole = "admin" | "sales" | "designer" | "customer" | "anonymous" | "superadmin";
+export type AuthRole = "admin" | "sales" | "designer" | "customer" | "anonymous" | "superadmin" | "employee";
 
 export interface Customer {
   uid: string;
@@ -55,6 +55,7 @@ export function useAuth() {
     error: "",
   });
   const resolvingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const resolveUser = useCallback(async (authUser: User) => {
     if (resolvingRef.current) return;
@@ -62,60 +63,84 @@ export function useAuth() {
     const supabase = getSupabase();
 
     try {
+      // Fix: removed spaces from .select() to prevent 406 Not Acceptable
       const { data: userData } = await supabase
         .from("users")
-        .select("role, name, phone")
+        .select("role,name,phone")
         .eq("id", authUser.id)
-        .single();
+        .maybeSingle();
 
       const dbRole = userData?.role as string | undefined;
       const normalized = toNormalizedUser(authUser);
 
-      if (dbRole === "admin" || dbRole === "sales" || dbRole === "designer" || dbRole === "superadmin") {
-        setState({
-          user: normalized,
-          role: dbRole as AuthRole,
-          customer: null,
-          loading: false,
-          error: "",
-        });
+      // All known staff roles — mapped to the nearest AuthRole
+      const STAFF_ROLE_MAP: Record<string, AuthRole> = {
+        admin:           "admin",
+        superadmin:      "superadmin",
+        sales:           "sales",
+        designer:        "designer",
+        owner:           "admin",
+        project_manager: "employee",
+        site_supervisor: "employee",
+        accountant:      "employee",
+      };
+
+      if (dbRole && dbRole in STAFF_ROLE_MAP) {
+        if (mountedRef.current) {
+          setState({
+            user: normalized,
+            role: STAFF_ROLE_MAP[dbRole],
+            customer: null,
+            loading: false,
+            error: "",
+          });
+        }
         return;
       }
 
       if (!dbRole) {
-        setState({ user: normalized, role: "admin", customer: null, loading: false, error: "" });
+        if (mountedRef.current) {
+          setState({ user: normalized, role: "anonymous", customer: null, loading: false, error: "" });
+        }
         return;
       }
 
       if (dbRole === "customer") {
         const now = new Date().toISOString();
-        setState({
-          user: normalized,
-          role: "customer",
-          customer: {
-            uid: authUser.id,
-            email: authUser.email ?? "",
-            displayName: userData?.name ?? authUser.email?.split("@")[0] ?? "",
-            phoneNumber: userData?.phone,
-            createdAt: now,
-            lastLogin: now,
-          },
-          loading: false,
-          error: "",
-        });
+        if (mountedRef.current) {
+          setState({
+            user: normalized,
+            role: "customer",
+            customer: {
+              uid: authUser.id,
+              email: authUser.email ?? "",
+              displayName: userData?.name ?? authUser.email?.split("@")[0] ?? "",
+              phoneNumber: userData?.phone,
+              createdAt: now,
+              lastLogin: now,
+            },
+            loading: false,
+            error: "",
+          });
+        }
         return;
       }
 
-      setState({ user: normalized, role: "anonymous", customer: null, loading: false, error: "" });
+      if (mountedRef.current) {
+        setState({ user: normalized, role: "anonymous", customer: null, loading: false, error: "" });
+      }
     } catch (err) {
-      console.error("Error resolving auth:", err);
-      setState((prev) => ({ ...prev, loading: false }));
+      if (process.env.NODE_ENV === "development") console.error("Error resolving auth:", err);
+      if (mountedRef.current) {
+        setState((prev) => ({ ...prev, loading: false }));
+      }
     } finally {
       resolvingRef.current = false;
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     const supabase = getSupabase();
 
     // Get initial session
@@ -123,7 +148,9 @@ export function useAuth() {
       if (session?.user) {
         resolveUser(session.user);
       } else {
-        setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
+        if (mountedRef.current) {
+          setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
+        }
       }
     });
 
@@ -131,11 +158,16 @@ export function useAuth() {
       if (session?.user) {
         resolveUser(session.user);
       } else {
-        setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
+        if (mountedRef.current) {
+          setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
+        }
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      mountedRef.current = false;
+      subscription.unsubscribe();
+    };
   }, [resolveUser]);
 
   // ---------- Actions ----------
@@ -148,7 +180,7 @@ export function useAuth() {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
 
-      // Sync last_login
+      // Sync last_login and set httpOnly session cookie for middleware
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user.id) {
         void supabase
@@ -156,10 +188,16 @@ export function useAuth() {
           .update({ last_login: new Date().toISOString() })
           .eq("id", session.user.id);
       }
+      if (session?.access_token) {
+        void fetch("/api/auth/sync-cookie", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+      }
 
       return true;
     } catch (err: any) {
-      console.error("Login error:", err);
+      if (process.env.NODE_ENV === "development") console.error("Login error:", err);
       setState((prev) => ({ ...prev, error: "Invalid email or password", loading: false }));
       return false;
     }
@@ -228,6 +266,8 @@ export function useAuth() {
 
   const logout = useCallback(async () => {
     const supabase = getSupabase();
+    // Clear httpOnly session cookie before signing out
+    void fetch("/api/auth/logout", { method: "POST" });
     await supabase.auth.signOut();
     setState({ user: null, role: "anonymous", customer: null, loading: false, error: "" });
   }, []);

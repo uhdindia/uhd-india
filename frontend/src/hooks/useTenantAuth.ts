@@ -23,10 +23,9 @@ export interface Tenant {
 export function useTenantAuth() {
   const auth = useAuth();
 
-  const isStaff =
-    auth.role === "admin" ||
-    auth.role === "sales" ||
-    auth.role === "designer";
+  // Only admin/sales/designer/superadmin can access the admin dashboard
+  // "employee" role (supervisor, accountant, pm) must use the Employee tab instead
+  const isStaff = !!auth.user && auth.role !== "customer" && auth.role !== "anonymous" && auth.role !== "employee";
 
   const tenant: Tenant | null = isStaff && auth.user
     ? {

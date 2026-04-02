@@ -2,7 +2,8 @@
 
 import { useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
+import { citiesApi } from "@/lib/api/cities";
 
 export interface City {
   id: string;
@@ -42,14 +43,11 @@ export function useCities(tenantId: string | null) {
     if (!tenantId) return false;
     setSaving(true);
     try {
-      const { error } = await getSupabase()
-        .from("cities")
-        .insert({ tenant_id: tenantId, name, is_enabled: true });
-      if (error) throw error;
+      await citiesApi.create(tenantId, name);
       invalidate();
       return true;
     } catch (error) {
-      console.error("Error adding city:", error);
+      if (process.env.NODE_ENV === "development") console.error("Error adding city:", error);
       return false;
     } finally {
       setSaving(false);
@@ -57,40 +55,32 @@ export function useCities(tenantId: string | null) {
   }, [tenantId, invalidate]);
 
   const updateCity = useCallback(async (id: string, updates: Partial<City>): Promise<boolean> => {
-    if (!tenantId) return false;
     setSaving(true);
     try {
-      const dbUpdates: Record<string, any> = {};
-      if (updates.name !== undefined) dbUpdates.name = updates.name;
-      if (updates.enabled !== undefined) dbUpdates.is_enabled = updates.enabled;
-      if (updates.tier !== undefined) dbUpdates.tier = updates.tier;
-      const { error } = await getSupabase().from("cities").update(dbUpdates).eq("id", id).eq("tenant_id", tenantId);
-      if (error) throw error;
+      await citiesApi.update(id, updates);
       invalidate();
       return true;
     } catch (error) {
-      console.error("Error updating city:", error);
+      if (process.env.NODE_ENV === "development") console.error("Error updating city:", error);
       return false;
     } finally {
       setSaving(false);
     }
-  }, [tenantId, invalidate]);
+  }, [invalidate]);
 
   const deleteCity = useCallback(async (id: string): Promise<boolean> => {
-    if (!tenantId) return false;
     setSaving(true);
     try {
-      const { error } = await getSupabase().from("cities").delete().eq("id", id).eq("tenant_id", tenantId);
-      if (error) throw error;
+      await citiesApi.delete(id);
       invalidate();
       return true;
     } catch (error) {
-      console.error("Error deleting city:", error);
+      if (process.env.NODE_ENV === "development") console.error("Error deleting city:", error);
       return false;
     } finally {
       setSaving(false);
     }
-  }, [tenantId, invalidate]);
+  }, [invalidate]);
 
   const toggleCity = useCallback(async (id: string, currentStatus: boolean): Promise<boolean> => {
     return updateCity(id, { enabled: !currentStatus });

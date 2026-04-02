@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Loader2, CheckCircle2, Phone, Mail, User, MessageSquare } from "lucide-react";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 
 interface ConsultationFormProps {
     tenantId: string;
@@ -53,6 +53,19 @@ export default function ConsultationForm({ tenantId, customer, onSuccess }: Cons
                 status: "new",
             });
             if (error) throw error;
+
+            // Fire-and-forget email notification
+            fetch("/api/send-email", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    type: "consultation",
+                    customerName: name,
+                    customerEmail: email,
+                    customerPhone: phone,
+                    requirement,
+                }),
+            }).catch(() => {});
 
             setIsSuccess(true);
             if (onSuccess) onSuccess();

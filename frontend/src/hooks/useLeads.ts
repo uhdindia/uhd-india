@@ -2,8 +2,9 @@
 
 import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
-import { createProjectFromLead } from "@/lib/services/projectService";
+import { getSupabase } from "@/lib/supabase/client";
+import { leadsApi } from "@/lib/api/leads";
+import { getAuthHeaders } from "@/lib/api/_auth";
 import { calculateLeadScore, deriveTemperature, LeadScoringInput } from "@/lib/services/leadScoringService";
 import { hasAnyRole } from "@/lib/permissions";
 
@@ -85,21 +86,17 @@ export function canModifyLead(
   return false;
 }
 
-// --- Helper: compute temperature from score ---
-
 function computeTemperature(score: number): "hot" | "warm" | "cold" {
   if (score >= 70) return "hot";
   if (score >= 40) return "warm";
   return "cold";
 }
 
-// --- Helper: map Supabase row to Lead ---
-
 function mapRowToLead(row: any): Lead {
   const score = row.score ?? 0;
   return {
     id: row.id,
-    tenantId: "",  // not needed in single-company setup
+    tenantId: "",
     name: row.name ?? "",
     email: row.email ?? "",
     phone: row.phone ?? "",
@@ -132,8 +129,6 @@ function mapRowToLead(row: any): Lead {
   };
 }
 
-// --- Helper: compute stats from a leads array ---
-
 function computeStats(mappedLeads: Lead[]): LeadStats {
   const total = mappedLeads.length;
   const wonCount = mappedLeads.filter((l) => l.stage === "won").length;
@@ -155,19 +150,9 @@ function computeStats(mappedLeads: Lead[]): LeadStats {
 }
 
 const EMPTY_STATS: LeadStats = {
-  total: 0,
-  new: 0,
-  contacted: 0,
-  qualified: 0,
-  proposal_sent: 0,
-  negotiation: 0,
-  won: 0,
-  lost: 0,
-  hotCount: 0,
-  warmCount: 0,
-  coldCount: 0,
-  totalValue: 0,
-  conversionRate: 0,
+  total: 0, new: 0, contacted: 0, qualified: 0, proposal_sent: 0,
+  negotiation: 0, won: 0, lost: 0, hotCount: 0, warmCount: 0,
+  coldCount: 0, totalValue: 0, conversionRate: 0,
 };
 
 export function useLeads(tenantId?: string | null) {
@@ -193,16 +178,12 @@ export function useLeads(tenantId?: string | null) {
     [queryClient]
   );
 
-  // Derive stats from leads via useMemo
   const stats = useMemo<LeadStats>(() => {
     if (!leads || leads.length === 0) return EMPTY_STATS;
     return computeStats(leads);
   }, [leads]);
 
-  // --- Score Recalculation Helper ---
-
   const recalculateScore = useCallback(async (lead: Lead) => {
-    const supabase = getSupabase();
     const input: LeadScoringInput = {
       totalAmount: lead.estimatedValue,
       stage: lead.stage,
@@ -213,10 +194,7 @@ export function useLeads(tenantId?: string | null) {
       lastContactedAt: lead.lastContactedAt,
     };
     const { score } = calculateLeadScore(input);
-    await supabase
-      .from("leads")
-      .update({ score, updated_at: new Date().toISOString() })
-      .eq("id", lead.id);
+    await leadsApi.update(lead.id, { score } as any);
     invalidate();
   }, [invalidate]);
 
@@ -232,26 +210,11 @@ export function useLeads(tenantId?: string | null) {
           const lead = leads.find((l) => l.id === leadId);
           if (lead && !canModifyLead(lead, currentUserId, userRoles)) return false;
         }
-        const readOnlyFields = new Set(["id", "timeline", "tenantId"]);
-        const dbUpdates: Record<string, any> = { updated_at: new Date().toISOString() };
-        for (const [key, value] of Object.entries(updates)) {
-          if (readOnlyFields.has(key)) continue;
-          switch (key) {
-            case "estimatedValue":  dbUpdates.total_amount = value;     break;
-            case "assignedTo":      dbUpdates.assigned_to = value;      break;
-            case "customerId":      dbUpdates.customer_id = value;      break;
-            case "estimateId":      dbUpdates.estimate_id = value;      break;
-            case "followUpCount":   dbUpdates.follow_up_count = value;  break;
-            default:                dbUpdates[key] = value;             break;
-          }
-        }
-        const supabase = getSupabase();
-        const { error } = await supabase.from("leads").update(dbUpdates).eq("id", leadId);
-        if (error) throw new Error(error.message);
+        await leadsApi.update(leadId, updates);
         invalidate();
         return true;
       } catch (error) {
-        console.error("Error updating lead:", error);
+        if (process.env.NODE_ENV === "development") console.error("Error updating lead:", error);
         return false;
       }
     },
@@ -266,32 +229,18 @@ export function useLeads(tenantId?: string | null) {
       actorId?: string
     ) => {
       try {
-        const supabase = getSupabase();
-        const { data: existing, error: fetchError } = await supabase
-          .from("leads")
-          .select("timeline")
-          .eq("id", leadId)
-          .single();
-        if (fetchError) throw new Error(fetchError.message);
-        const currentTimeline: any[] = Array.isArray(existing?.timeline) ? existing.timeline : [];
-        const newEntry = {
-          action,
-          summary,
-          timestamp: new Date().toISOString(),
-          actorId: actorId ?? null,
-        };
-        const { error } = await supabase
-          .from("leads")
-          .update({
-            timeline: [...currentTimeline, newEntry],
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", leadId);
-        if (error) throw new Error(error.message);
+        const headers = await getAuthHeaders();
+        await fetch(`/api/leads/${leadId}`, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({
+            timeline_entry: { action, summary, actorId: actorId ?? null },
+          }),
+        });
         invalidate();
         return true;
       } catch (error) {
-        console.error("Error adding activity log:", error);
+        if (process.env.NODE_ENV === "development") console.error("Error adding activity log:", error);
         return false;
       }
     },
@@ -301,23 +250,20 @@ export function useLeads(tenantId?: string | null) {
   const assignLead = useCallback(
     async (leadId: string, userId: string) => {
       try {
-        const supabase = getSupabase();
-        const { error } = await supabase
-          .from("leads")
-          .update({ assigned_to: userId, updated_at: new Date().toISOString() })
-          .eq("id", leadId);
-        if (error) throw new Error(error.message);
-        await addActivityLog(leadId, "assigned", `Lead assigned to user ${userId}`, undefined);
+        await leadsApi.assign(leadId, userId);
         const lead = leads.find((l) => l.id === leadId);
-        if (lead) await recalculateScore({ ...lead, assignedTo: userId });
+        if (lead) {
+          recalculateScore({ ...lead, assignedTo: userId })
+            .catch((err) => { if (process.env.NODE_ENV === "development") console.error("[useLeads] assignLead: score recalc failed", err); });
+        }
         invalidate();
         return true;
       } catch (error) {
-        console.error("Error assigning lead:", error);
+        if (process.env.NODE_ENV === "development") console.error("Error assigning lead:", error);
         return false;
       }
     },
-    [leads, addActivityLog, recalculateScore, invalidate]
+    [leads, recalculateScore, invalidate]
   );
 
   const changeStage = useCallback(
@@ -337,34 +283,15 @@ export function useLeads(tenantId?: string | null) {
         if (newStage === "won" && !hasAnyRole(userRoles, ["owner", "project_manager"])) return false;
       }
       try {
-        const supabase = getSupabase();
-        const { data: existing, error: fetchError } = await supabase
-          .from("leads")
-          .select("timeline")
-          .eq("id", leadId)
-          .single();
-        if (fetchError) throw new Error(fetchError.message);
-        const currentTimeline: any[] = Array.isArray(existing?.timeline) ? existing.timeline : [];
-        const logEntry = {
-          action: "status_changed",
-          summary: `Stage changed to ${newStage}${note ? `: ${note}` : ""}`,
-          timestamp: new Date().toISOString(),
-          actorId: currentUserId ?? null,
-        };
-        const dbUpdates: Record<string, any> = {
-          stage: newStage,
-          updated_at: new Date().toISOString(),
-          timeline: [...currentTimeline, logEntry],
-        };
-        if (newStage === "contacted" || newStage === "qualified") {
-          dbUpdates.last_contacted_at = new Date().toISOString();
-        }
-        if (newStage === "lost" && note) dbUpdates.lost_reason = note;
-        const { error } = await supabase.from("leads").update(dbUpdates).eq("id", leadId);
-        if (error) throw new Error(error.message);
+        await leadsApi.changeStage(leadId, newStage, note);
         if (newStage === "won" && !lead.projectId) {
           try {
-            await createProjectFromLead(lead, tenantId ?? "");
+            const headers = await getAuthHeaders();
+            await fetch("/api/projects/from-lead", {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ lead, tenantId: tenantId ?? "" }),
+            });
             fetch("/api/send-email", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -378,16 +305,16 @@ export function useLeads(tenantId?: string | null) {
                 phone: lead.phone || null,
                 estimatedValue: lead.estimatedValue || 0,
               }),
-            }).catch((err) => console.error("Lead won notification failed:", err));
+            }).catch((err) => { if (process.env.NODE_ENV === "development") console.error("Lead won notification failed:", err); });
           } catch (err) {
-            console.error("Error creating project from lead:", err);
+            if (process.env.NODE_ENV === "development") console.error("Error creating project from lead:", err);
           }
         }
         await recalculateScore({ ...lead, stage: newStage as Lead["stage"] });
         invalidate();
         return true;
       } catch (error) {
-        console.error("Error changing stage:", error);
+        if (process.env.NODE_ENV === "development") console.error("Error changing stage:", error);
         return false;
       }
     },
@@ -397,48 +324,32 @@ export function useLeads(tenantId?: string | null) {
   const createLead = useCallback(
     async (data: Omit<Lead, "id" | "createdAt" | "updatedAt" | "temperature" | "timeline">) => {
       try {
-        const input: LeadScoringInput = {
-          totalAmount: data.estimatedValue,
-          stage: data.stage,
-          source: data.source,
-          email: data.email,
-          followUpCount: data.followUpCount,
-          createdAt: null,
-          lastContactedAt: null,
-        };
-        const { score } = calculateLeadScore(input);
-        const supabase = getSupabase();
-        const now = new Date().toISOString();
-        const { data: inserted, error } = await supabase
-          .from("leads")
-          .insert({
-            name: data.name,
-            email: data.email,
-            phone: data.phone,
-            city: data.city || null,
-            stage: data.stage,
-            source: data.source,
-            score,
-            total_amount: data.estimatedValue,
-            estimate_id: data.estimateId || null,
-            assigned_to: data.assignedTo || null,
-            follow_up_count: data.followUpCount,
-            notes: data.notes || null,
-            timeline: [],
-            created_at: now,
-            updated_at: now,
-          })
-          .select("id")
-          .single();
-        if (error) throw new Error(error.message);
+        const result = await leadsApi.create(data);
         invalidate();
-        return inserted?.id ?? null;
+        return result.id ?? null;
       } catch (error) {
-        console.error("Error creating lead:", error);
+        if (process.env.NODE_ENV === "development") console.error("Error creating lead:", error);
         return null;
       }
     },
     [invalidate]
+  );
+
+  const deleteLead = useCallback(
+    async (leadId: string) => {
+      try {
+        const lead = leads.find(l => l.id === leadId);
+        const emailParam = lead?.email ? `?email=${encodeURIComponent(lead.email)}` : "";
+        const res = await fetch(`/api/leads/${leadId}${emailParam}`, { method: "DELETE" });
+        if (!res.ok) throw new Error("Delete failed");
+        invalidate();
+        return true;
+      } catch (error) {
+        if (process.env.NODE_ENV === "development") console.error("Error deleting lead:", error);
+        return false;
+      }
+    },
+    [leads, invalidate]
   );
 
   return {
@@ -451,6 +362,7 @@ export function useLeads(tenantId?: string | null) {
     changeStage,
     createLead,
     recalculateScore,
+    deleteLead,
   };
 }
 
@@ -461,12 +373,10 @@ export async function classifyLeadsByBudget(
   leads: Lead[],
   thresholds: { hotAmount: number; warmAmount: number }
 ): Promise<void> {
-  const supabase = getSupabase();
   await Promise.all(
     leads.map((lead) => {
       const temperature = deriveTemperature(lead.estimatedValue, thresholds);
-      return supabase.from("leads").update({ temperature }).eq("id", lead.id);
+      return leadsApi.update(lead.id, { temperature } as any);
     })
   );
 }
-

@@ -408,6 +408,8 @@ interface KitchenOptionsListProps {
 function KitchenOptionsList({ title, options, onChange }: KitchenOptionsListProps) {
     const [showAdd, setShowAdd] = useState(false);
     const [newName, setNewName] = useState("");
+    const [editingId, setEditingId] = useState<string | null>(null);
+    const [editVal, setEditVal] = useState("");
 
     const handleAdd = () => {
         if (!newName.trim()) return;
@@ -424,6 +426,12 @@ function KitchenOptionsList({ title, options, onChange }: KitchenOptionsListProp
         onChange(options.filter(o => o.id !== id));
     };
 
+    const commitEdit = (id: string) => {
+        const trimmed = editVal.trim();
+        if (trimmed) onChange(options.map(o => o.id === id ? { ...o, name: trimmed } : o));
+        setEditingId(null);
+    };
+
     return (
         <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -438,7 +446,29 @@ function KitchenOptionsList({ title, options, onChange }: KitchenOptionsListProp
             <div className="space-y-1">
                 {options.map(opt => (
                     <div key={opt.id} className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-gray-50 group">
-                        <span className="flex-1 text-sm text-gray-700">{opt.name}</span>
+                        {editingId === opt.id ? (
+                            <input
+                                className="flex-1 border border-[rgba(0,0,0,0.12)] rounded px-2 py-0.5 text-sm focus:outline-none focus:ring-1 focus:ring-[#E8A020]"
+                                value={editVal}
+                                onChange={e => setEditVal(e.target.value)}
+                                onBlur={() => commitEdit(opt.id)}
+                                onKeyDown={e => {
+                                    if (e.key === "Enter") commitEdit(opt.id);
+                                    if (e.key === "Escape") setEditingId(null);
+                                }}
+                                autoFocus
+                            />
+                        ) : (
+                            <span className="flex-1 text-sm text-gray-700 flex items-center gap-1.5 group/name">
+                                {opt.name}
+                                <button
+                                    className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-400 hover:text-gray-700"
+                                    onClick={() => { setEditingId(opt.id); setEditVal(opt.name); }}
+                                >
+                                    <Pencil className="h-3 w-3" />
+                                </button>
+                            </span>
+                        )}
                         <Switch checked={opt.enabled} onCheckedChange={v => toggle(opt.id, v)} />
                         <button
                             className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-400 hover:text-red-500"
@@ -611,22 +641,6 @@ function SettingsTab({ config, updateConfig }: SettingsTabProps) {
                 </div>
             </div>
 
-            {/* Kitchen Options */}
-            <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
-                <h3 className="text-sm font-bold text-gray-800 mb-4">Kitchen Options</h3>
-                <div className="grid grid-cols-2 gap-8">
-                    <KitchenOptionsList
-                        title="Kitchen Layouts"
-                        options={config.kitchenLayouts ?? []}
-                        onChange={opts => updateConfig(d => { d.kitchenLayouts = opts; })}
-                    />
-                    <KitchenOptionsList
-                        title="Kitchen Materials"
-                        options={config.kitchenMaterials ?? []}
-                        onChange={opts => updateConfig(d => { d.kitchenMaterials = opts; })}
-                    />
-                </div>
-            </div>
         </div>
     );
 }
@@ -907,6 +921,25 @@ export default function PricingConfigEditor({ tenantId }: { tenantId: string }) 
                             </button>
                         )
                     )}
+                </div>
+            )}
+
+            {/* Kitchen Options — Residential tab only */}
+            {!loading && activeTab === "residential" && localConfig && (
+                <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
+                    <h3 className="text-sm font-bold text-gray-800 mb-4">Kitchen Options</h3>
+                    <div className="grid grid-cols-2 gap-8">
+                        <KitchenOptionsList
+                            title="Kitchen Layouts"
+                            options={localConfig.kitchenLayouts ?? []}
+                            onChange={opts => updateConfig(d => { d.kitchenLayouts = opts; })}
+                        />
+                        <KitchenOptionsList
+                            title="Kitchen Materials"
+                            options={localConfig.kitchenMaterials ?? []}
+                            onChange={opts => updateConfig(d => { d.kitchenMaterials = opts; })}
+                        />
+                    </div>
                 </div>
             )}
 

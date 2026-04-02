@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils'
 import { useTenantAuth } from '@/hooks/useTenantAuth'
 import { useBrand } from '@/hooks/useWebsiteBuilder'
 import { useCurrentUser } from '@/hooks/useCurrentUser'
-import { useContracts } from '@/hooks/useContracts'
 import { useLeads } from '@/hooks/useLeads'
 import { getAllowedSidebarHrefs } from '@/lib/permissions'
 
@@ -135,7 +134,7 @@ const Icons = {
 }
 
 // ─── Nav config ───────────────────────────────────────────────────────────────
-interface NavItem  { label: string; href: string; icon: React.ReactNode; badgeKey?: 'leads' | 'contracts'; badgeStyle?: 'teal' | 'amber' | 'red' }
+interface NavItem  { label: string; href: string; icon: React.ReactNode; badgeKey?: 'leads'; badgeStyle?: 'teal' | 'amber' | 'red' }
 interface NavGroup { label?: string; items: NavItem[]; divider?: boolean }
 
 const NAV_GROUPS: NavGroup[] = [
@@ -143,10 +142,9 @@ const NAV_GROUPS: NavGroup[] = [
     divider: true,
     items: [
       { label: 'Dashboard',      href: '/dashboard',                       icon: Icons.grid    },
-      { label: 'Sales Pipeline', href: '/dashboard/orders',                icon: Icons.target, badgeKey: 'leads',     badgeStyle: 'teal' },
+      { label: 'Sales Pipeline', href: '/dashboard/orders',                icon: Icons.target, badgeKey: 'leads', badgeStyle: 'teal' },
       { label: 'Consultations',  href: '/dashboard/consultation-requests', icon: Icons.chat    },
       { label: 'Projects',       href: '/dashboard/projects',              icon: Icons.book    },
-      { label: 'Contracts',      href: '/dashboard/contracts',             icon: Icons.check,  badgeKey: 'contracts', badgeStyle: 'red'  },
     ],
   },
   {
@@ -154,7 +152,6 @@ const NAV_GROUPS: NavGroup[] = [
     divider: true,
     items: [
       { label: 'Finance',  href: '/dashboard/finance',  icon: Icons.dollar   },
-      { label: 'Vendors',  href: '/dashboard/vendors',  icon: Icons.building },
     ],
   },
   {
@@ -179,7 +176,6 @@ const HREF_TO_LABEL: Record<string, string> = {
   '/dashboard/orders':                'Sales Pipeline',
   '/dashboard/consultation-requests': 'Consultations',
   '/dashboard/projects':              'Projects',
-  '/dashboard/contracts':             'Contracts',
   '/dashboard/finance':               'Finance',
   '/dashboard/vendors':               'Vendors',
   '/dashboard/employees':             'Employees',
@@ -210,8 +206,7 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
 
   const { tenant, loading, isAuthenticated, logout } = useTenantAuth()
   const { brand }                                    = useBrand(tenant?.id ?? null)
-  const { roles, user: currentUserObj, userType }            = useCurrentUser()
-  const { stats: contractStats }                     = useContracts(tenant?.id ?? null)
+  const { roles, user: currentUserObj, userType }    = useCurrentUser()
   const { leads }                                    = useLeads(tenant?.id ?? null)
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -235,7 +230,6 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
   const effectiveRoles  = roles.length > 0 ? roles : userType === 'employee' ? [] : ['owner']
   const allowedHrefs    = getAllowedSidebarHrefs(effectiveRoles)
   const leadsCount      = leads.length
-  const expiringCount   = contractStats.expiring
 
   const displayName  = currentUserObj?.displayName || currentUserObj?.email?.split('@')[0] || 'Admin'
   const primaryRole  = roles[0] ?? 'owner'
@@ -252,8 +246,7 @@ export default function TenantLayout({ children }: { children: React.ReactNode }
   }
 
   function getBadgeCount(key?: string): number {
-    if (key === 'leads')     return leadsCount
-    if (key === 'contracts') return expiringCount
+    if (key === 'leads') return leadsCount
     return 0
   }
 

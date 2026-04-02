@@ -11,8 +11,6 @@ import { useTenantDashboard } from "@/hooks/useTenantDashboard";
 import { useLeads } from "@/hooks/useLeads";
 import { useFollowUps } from "@/hooks/useFollowUps";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
-import { useContracts } from "@/hooks/useContracts";
-
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function getGreeting(): string {
@@ -117,22 +115,11 @@ export default function TenantDashboardPage() {
     const { leads, stats: leadStats, loading: leadsLoading } = useLeads(tenantId);
     const { todayFollowUps, overdueFollowUps } = useFollowUps(tenantId);
     const { user: _currentUser } = useCurrentUser();
-    const { stats: contractStats } = useContracts(tenantId);
     const router = useRouter();
 
     useEffect(() => {
         if (!authLoading && !isAuthenticated) router.push("/login");
     }, [authLoading, isAuthenticated, router]);
-
-    // Seed sample data once per session
-    useEffect(() => {
-        if (tenant?.id) {
-            const key = `seeded-${tenant.id}`;
-            if (sessionStorage.getItem(key)) return;
-            sessionStorage.setItem(key, "1");
-            import("@/lib/seeder").then((module) => { module.checkAndSeed(tenant.id); });
-        }
-    }, [tenant?.id]);
 
     const leadMap = useMemo<Record<string, string>>(() => {
         const m: Record<string, string> = {};
@@ -194,7 +181,7 @@ export default function TenantDashboardPage() {
                     <motion.button
                         whileHover={{ scale: 1.02 }}
                         whileTap={{ scale: 0.97 }}
-                        onClick={() => { if (tenant.id) window.open(`/${tenant.id}`, "_blank"); }}
+                        onClick={() => window.open("/", "_blank")}
                         className="hidden md:flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-[600] transition-all"
                         style={{
                             background: 'var(--glass)',
@@ -209,7 +196,7 @@ export default function TenantDashboardPage() {
                     <motion.button
                         whileHover={{ scale: 1.02 }}
                         whileTap={{ scale: 0.97 }}
-                        onClick={() => { if (tenant.id) window.open(`/${tenant.id}/estimate`, "_blank"); }}
+                        onClick={() => window.open("/estimate", "_blank")}
                         className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-[12px] font-[700]"
                         style={{
                             background: 'linear-gradient(135deg, var(--brand), var(--brand-dark))',
@@ -408,7 +395,7 @@ export default function TenantDashboardPage() {
                             </div>
                             <p className="text-[13px]" style={{ color: 'var(--fg-500)' }}>No leads yet</p>
                             <a
-                                href={`/${tenant.id}/estimate`}
+                                href="/estimate"
                                 target="_blank"
                                 rel="noreferrer"
                                 className="text-[12px] font-[600] hover:underline"

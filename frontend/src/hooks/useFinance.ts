@@ -2,27 +2,23 @@
 
 import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import {
   Invoice,
+  VendorBill,
+  Payment,
+  VendorPayment,
   AgingBucketLabel,
   computeAgingBucket,
   mapRowToInvoice,
-  createInvoice as createInvoiceSvc,
-  updateInvoice,
-  addPaymentToInvoice,
-} from "@/lib/services/invoiceService";
-import {
-  VendorBill,
   mapRowToVendorBill,
-  createVendorBill as createVendorBillSvc,
-  addPaymentToVendorBill,
-} from "@/lib/services/vendorBillService";
-import type { Payment } from "@/lib/services/invoiceService";
-import type { VendorPayment } from "@/lib/services/vendorBillService";
+} from "@/lib/types/finance";
+import { getAuthHeaders } from "@/lib/api/_auth";
 
 // Supabase migration: invoices in public.invoices, vendor_bills in public.vendor_bills
 // tenantId param kept for backward compat but ignored internally
+
+export type { Invoice, VendorBill, Payment, VendorPayment, AgingBucketLabel };
 
 export interface AgingBucket {
   current: number;
@@ -112,49 +108,40 @@ function computeAging(items: Array<{ amount: number; paidAmount: number; dueDate
 export function useFinance(tenantId?: string | null) {
   const queryClient = useQueryClient();
 
-  const { data: rawInvoices = [], isLoading: loadingInvoices } = useQuery({
-    queryKey: ["finance-invoices"],
+  const { data: financeData, isLoading: loadingFinance } = useQuery({
+    queryKey: ["finance-all"],
     queryFn: async () => {
-      const supabase = getSupabase();
-      const { data } = await supabase
-        .from("invoices")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(100);
-      return (data ?? []).map((row) => mapRowToInvoice(row.id, row));
+      const { data: { session } } = await getSupabase().auth.getSession();
+      const token = session?.access_token;
+      const res = await fetch("/api/finance", {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return { invoices: [], vendorBills: [] };
+      return res.json() as Promise<{ invoices: any[]; vendorBills: any[] }>;
     },
     staleTime: 30000,
   });
 
-  const { data: rawVendorBills = [], isLoading: loadingBills } = useQuery({
-    queryKey: ["finance-vendor-bills"],
-    queryFn: async () => {
-      const supabase = getSupabase();
-      const { data } = await supabase
-        .from("vendor_bills")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(100);
-      return (data ?? []).map((row) => mapRowToVendorBill(row.id, row));
-    },
-    staleTime: 30000,
-  });
-
-  const loading = loadingInvoices || loadingBills;
+  const loading = loadingFinance;
 
   const invoices = useMemo(
-    () => enrichAgingBucket(enrichOverdueStatus(rawInvoices, "overdue")),
-    [rawInvoices]
+    () => enrichAgingBucket(enrichOverdueStatus(
+      (financeData?.invoices ?? []).map((row: any) => mapRowToInvoice(row.id, row)),
+      "overdue"
+    )),
+    [financeData?.invoices]
   );
 
   const vendorBills = useMemo(
-    () => enrichAgingBucket(enrichOverdueStatus(rawVendorBills, "overdue")),
-    [rawVendorBills]
+    () => enrichAgingBucket(enrichOverdueStatus(
+      (financeData?.vendorBills ?? []).map((row: any) => mapRowToVendorBill(row.id, row)),
+      "overdue"
+    )),
+    [financeData?.vendorBills]
   );
 
   const invalidate = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ["finance-invoices"] });
-    queryClient.invalidateQueries({ queryKey: ["finance-vendor-bills"] });
+    queryClient.invalidateQueries({ queryKey: ["finance-all"] });
   }, [queryClient]);
 
   const stats = useMemo<FinanceStats>(() => {
@@ -205,22 +192,42 @@ export function useFinance(tenantId?: string | null) {
       clientId: string;
       clientEmail: string;
       clientName: string;
+      clientAddress?: string;
+      clientGstin?: string;
+      invoiceDate?: string;
       amount: number;
-      dueDate: Date;
+      dueDate: Date | string;
       description?: string;
+      lineItems?: import("@/lib/types/finance").LineItem[];
+      taxType?: "cgst_sgst" | "igst";
+      taxPercent?: number;
+      taxAmount?: number;
+      discountAmount?: number;
+      notes?: string;
+      bankDetails?: import("@/lib/types/finance").BankDetails;
     }) => {
-      await createInvoiceSvc(tenantId ?? "", data);
+      const headers = await getAuthHeaders();
+      await fetch("/api/invoices", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(data),
+      });
       invalidate();
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
   const updateInvoiceStatus = useCallback(
     async (invoiceId: string, status: Invoice["status"]) => {
-      await updateInvoice(tenantId ?? "", invoiceId, { status });
+      const headers = await getAuthHeaders();
+      await fetch(`/api/invoices/${invoiceId}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ status }),
+      });
       invalidate();
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
   const recordInvoicePayment = useCallback(
@@ -234,10 +241,18 @@ export function useFinance(tenantId?: string | null) {
         createdBy?: string;
       }
     ) => {
-      await addPaymentToInvoice(tenantId ?? "", invoiceId, payment);
+      const headers = await getAuthHeaders();
+      await fetch(`/api/invoices/${invoiceId}/payment`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ...payment,
+          paidOn: payment.paidOn instanceof Date ? payment.paidOn.toISOString() : payment.paidOn,
+        }),
+      });
       invalidate();
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
   const createVendorBill = useCallback(
@@ -248,10 +263,18 @@ export function useFinance(tenantId?: string | null) {
       dueDate: Date;
       description?: string;
     }) => {
-      await createVendorBillSvc(tenantId ?? "", data);
+      const headers = await getAuthHeaders();
+      await fetch("/api/vendor-bills", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ...data,
+          dueDate: data.dueDate instanceof Date ? data.dueDate.toISOString() : data.dueDate,
+        }),
+      });
       invalidate();
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
   const recordVendorPayment = useCallback(
@@ -265,10 +288,18 @@ export function useFinance(tenantId?: string | null) {
         createdBy?: string;
       }
     ) => {
-      await addPaymentToVendorBill(tenantId ?? "", billId, payment);
+      const headers = await getAuthHeaders();
+      await fetch(`/api/vendor-bills/${billId}/payment`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ...payment,
+          paidOn: payment.paidOn instanceof Date ? payment.paidOn.toISOString() : payment.paidOn,
+        }),
+      });
       invalidate();
     },
-    [tenantId, invalidate]
+    [invalidate]
   );
 
   const sendPaymentReminder = useCallback(
@@ -285,7 +316,7 @@ export function useFinance(tenantId?: string | null) {
         });
         return await res.json();
       } catch (error) {
-        console.error("Error sending payment reminder:", error);
+        if (process.env.NODE_ENV === "development") console.error("Error sending payment reminder:", error);
         return { success: false };
       }
     },

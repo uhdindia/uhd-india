@@ -2,7 +2,7 @@
 
 import { useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSupabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase/client";
 import { uploadImage as uploadToStorage } from "@/lib/storageHelpers";
 
 export interface WebsiteConfig {
@@ -88,7 +88,7 @@ export function useWebsiteConfig(tenantId: string | null) {
             const supabase = getSupabase();
             const { data, error } = await supabase
                 .from("website_config")
-                .select("brand, theme, updated_at")
+                .select("brand,theme,updated_at")
                 .eq("id", "main")
                 .single();
             if (error && error.code !== "PGRST116") throw error;
@@ -111,7 +111,7 @@ export function useWebsiteConfig(tenantId: string | null) {
             // Read current values
             const { data: current } = await supabase
                 .from("website_config")
-                .select("brand, theme")
+                .select("brand,theme")
                 .eq("id", "main")
                 .single();
 
@@ -168,7 +168,7 @@ export function usePublicWebsiteConfig() {
             const supabase = getSupabase();
             const { data, error } = await supabase
                 .from("website_config")
-                .select("brand, theme, updated_at")
+                .select("brand,theme,updated_at")
                 .eq("id", "main")
                 .single();
             if (error && error.code !== "PGRST116") throw error;
@@ -188,7 +188,7 @@ export function usePublicCustomPages() {
             const supabase = getSupabase();
             const { data, error } = await supabase
                 .from("custom_pages")
-                .select("title, slug, sort_order")
+                .select("title,slug,sort_order")
                 .eq("is_published", true)
                 .order("sort_order", { ascending: true });
             if (error) throw error;
